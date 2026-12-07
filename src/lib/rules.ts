@@ -1,6 +1,7 @@
-import type { CalEvent, Case, Customer, EmailThread, Member, NotifHit, Recipient, Settings, Travel } from "./types";
+import type { CalEvent, Case, Customer, EmailThread, Member, NotifHit, QuoteGroup, Recipient, Settings, Travel } from "./types";
 import { effectivePerms } from "./perms";
-import { TODAY, caseStatus, daysSince, daysUntil, fmtDate, missingInvoice, money, periodState, toDate } from "./utils";
+import { STATUSES, TODAY, caseStatus, daysSince, daysUntil, fmtDate, money, periodState, toDate } from "./utils";
+import { billingSourceOf, billingStatusIndex, groupOf, missingInvoiceOf } from "./quote";
 
 export const sessionsOf = (c: Case, events: CalEvent[]) =>
   events.filter((e) => e.caseId === c.id && e.kind === "排課").sort((a, b) => a.date.localeCompare(b.date));
@@ -13,37 +14,51 @@ type Ctx = {
   travel: Travel[];
   members: Member[];
   settings: Settings;
+  quoteGroups: QuoteGroup[];
 };
 
 export function computeNotifications(ctx: Ctx): NotifHit[] {
-  const { cases, customers, events, threads, travel, members, settings } = ctx;
+  const { cases, customers, events, threads, travel, members, settings, quoteGroups } = ctx;
   const out: NotifHit[] = [];
   const cust = (c: Case) => customers.find((x) => x.id === c.customerId);
   const label = (c: Case) => `${cust(c)?.short ?? ""}${c.site ? " " + c.site : ""} ${c.item}`;
+
+  const statusOf = (c: Case) => caseStatus(c, settings);
 
   for (const c of cases) {
     const status = caseStatus(c, settings);
     const m = c.milestones;
     const base = { caseId: c.id, memberId: c.owner, members: [c.owner, ...c.coOwners], goto: "case" as const };
+    // 報價組：審核、寄送、回簽與尚未申請發票以主案件發一次，非主案件略過；通知對象不變
+    const qg = groupOf(quoteGroups, c.id);
+    const isMember = !!qg && qg.mainCaseId !== c.id;
+    const multi = !!qg && qg.caseIds.length > 1;
+    const head = multi ? `${cust(c)?.short ?? ""}${c.site ? " " + c.site : ""} ${c.item} 等 ${qg!.caseIds.length} 項` : label(c);
+    const tail = multi ? `同一份報價共 ${qg!.caseIds.length} 筆案件。` : "";
 
-    if (status === "內容審核中")
-      out.push({ ...base, key: `content:${c.id}`, type: "待審核（內容）", group: "案件進度", title: `${label(c)} 待審核輔導內容`, desc: "顧問已送出企劃書，請審核服務範疇與輔導內容。", recipients: ["partner"], email: true, done: "內容審核通過或退回" });
-    if (status === "核價審核中")
-      out.push({ ...base, key: `price:${c.id}`, type: "待審核（核價）", group: "案件進度", title: `${label(c)} 待核價`, desc: "輔導內容已核可，請進行最終審核與核價。", recipients: ["exec"], email: true, done: "核價核可或退回" });
+    if (status === "內容審核中" && !isMember)
+      out.push({ ...base, key: `content:${c.id}`, type: "待審核（內容）", group: "案件進度", title: `${head} 待審核輔導內容`, desc: `顧問已送出企劃書，請審核服務範疇與輔導內容。${tail}`, recipients: ["partner"], email: true, done: "內容審核通過或退回" });
+    if (status === "核價審核中" && !isMember)
+      out.push({ ...base, key: `price:${c.id}`, type: "待審核（核價）", group: "案件進度", title: `${head} 待核價`, desc: `輔導內容已核可，請進行最終審核與核價。${tail}`, recipients: ["exec"], email: true, done: "核價核可或退回" });
     const last = c.reviewLog[c.reviewLog.length - 1];
-    if (status === "企劃書撰寫中" && last?.action === "退回")
-      out.push({ ...base, key: `return:${c.id}:${c.reviewLog.length}`, type: "審核退回", group: "案件進度", title: `${label(c)} ${last.stage}審核被退回`, desc: last.note ?? "請依意見修改後重新送出。", recipients: ["owner"], email: true, done: "顧問重新送出審核" });
-    if (status === "已報價待回簽" && !m.proposalSent)
-      out.push({ ...base, key: `send:${c.id}`, type: "審核核可・待寄送企劃書", group: "案件進度", title: `${label(c)} 已核可，待寄送企劃書`, desc: "寄出後請登記企劃書送出日，回簽提醒會從這天開始計算。", recipients: ["admin", "owner"], email: true, done: "登記企劃書送出日" });
-    if (status === "已報價待回簽" && m.proposalSent && daysSince(m.proposalSent) > settings.signWaitDays)
-      out.push({ ...base, key: `sign:${c.id}`, type: "待回簽", group: "案件進度", title: `${label(c)} 企劃書送出 ${daysSince(m.proposalSent)} 天未回簽`, desc: `企劃書於 ${fmtDate(m.proposalSent)} 送出，超過 ${settings.signWaitDays} 天仍未登記回簽。`, recipients: ["owner", "admin"], email: false, done: "登記客戶已回簽" });
+    if (status === "企劃書撰寫中" && last?.action === "退回" && !isMember)
+      out.push({ ...base, key: `return:${c.id}:${c.reviewLog.length}`, type: "審核退回", group: "案件進度", title: `${head} ${last.stage}審核被退回`, desc: `${last.note ?? "請依意見修改後重新送出。"}${tail && last.note && !/[。！？]$/.test(last.note) ? "。" : ""}${tail}`, recipients: ["owner"], email: true, done: "顧問重新送出審核" });
+    if (status === "已報價待回簽" && !m.proposalSent && !isMember)
+      out.push({ ...base, key: `send:${c.id}`, type: "審核核可・待寄送企劃書", group: "案件進度", title: `${head} 已核可，待寄送企劃書`, desc: `寄出後請登記企劃書送出日，回簽提醒會從這天開始計算。${tail}`, recipients: ["admin", "owner"], email: true, done: "登記企劃書送出日" });
+    if (status === "已報價待回簽" && m.proposalSent && daysSince(m.proposalSent) > settings.signWaitDays && !isMember)
+      out.push({ ...base, key: `sign:${c.id}`, type: "待回簽", group: "案件進度", title: `${head} 企劃書送出 ${daysSince(m.proposalSent)} 天未回簽`, desc: `企劃書於 ${fmtDate(m.proposalSent)} 送出，超過 ${settings.signWaitDays} 天仍未登記回簽。${tail}`, recipients: ["owner", "admin"], email: false, done: "登記客戶已回簽" });
     const sessions = sessionsOf(c, events).length;
     if ((status === "已簽約排課中" || status === "輔導中") && c.contractSessions > 0 && sessions > c.contractSessions)
       out.push({ ...base, key: `sess:${c.id}`, type: "堂數不符", group: "案件進度", title: `${label(c)} 行事曆 ${sessions} 堂，合約 ${c.contractSessions} 堂`, desc: "行事曆已排堂數超過合約堂數，若為追加課程請確認是否需補簽或調整請款。", recipients: ["owner"], email: false, done: "堂數一致", tab: "schedule" });
 
     // 發票由負責人申請後才通知財務；系統不依開課、取證自動觸發（10/29 會議）
-    if (missingInvoice(c, status))
-      out.push({ ...base, key: `noinv:${c.id}`, type: "尚未申請發票", group: "發票與請款", title: `${label(c)} 目前為「${status}」，尚未申請任何一期發票`, desc: "案件已進入輔導階段，但還沒有申請過發票。請確認是否該申請第一期，或與財務確認收款安排。", recipients: ["owner", "finance"], email: false, done: "申請任一期發票", tab: "finance" });
+    if (missingInvoiceOf(c, quoteGroups, cases, statusOf)) {
+      // 報價組看同組最後面的狀態；由其他案件先進入輔導時寫明是哪一筆
+      const src = qg ? billingSourceOf(qg, cases, statusOf) : undefined;
+      const st = qg ? STATUSES[billingStatusIndex(qg, cases, statusOf)] : status;
+      const why = src && src.id !== c.id ? `同一份報價的 ${src.item}（${src.id}）已進入「${st}」，` : "案件已進入輔導階段，";
+      out.push({ ...base, key: `noinv:${c.id}`, type: "尚未申請發票", group: "發票與請款", title: `${head} 目前為「${st}」，尚未申請任何一期發票`, desc: `${why}但還沒有申請過發票。請確認是否該申請第一期，或與財務確認收款安排。${tail}`, recipients: ["owner", "finance"], email: false, done: "申請任一期發票", tab: "finance" });
+    }
     for (const p of c.periods) {
       const st = periodState(p, settings.payDays);
       if (st.invoice === "待開立" && !p.addedByFinance) {

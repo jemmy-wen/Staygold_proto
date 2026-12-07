@@ -2,6 +2,7 @@ import { PRESETS } from "./perms";
 import type {
   Perms,
   AuditEntry,
+  QuoteGroup,
   CalEvent,
   Case,
   Customer,
@@ -25,6 +26,7 @@ export const ITEMS = [
   "ISO 14064-1",
   "ISO 14064-1 組織溫室氣體盤查",
   "ISO 14067 產品碳足跡",
+  "ISO 16759",
   "ISO 22716",
   "ISO 27001",
   "ISO 45001",
@@ -441,7 +443,65 @@ export const casesSeed: Case[] = withCollaborators([
     ownerLog: [{ time: "2026/10/27 10:05", from: "—", to: "con2", by: "admin2" }],
     createdAt: "2026/10/27", createdBy: "admin2",
   },
+  // 報價組示範：承穎印刷同一份企劃書回簽三項服務，依驗證項目拆成三筆案件，由不同同仁負責、各連自己的 Drive
+  // 優惠後合計只填在報價組（主案件），三筆的特惠價都是 0；分期與發票登記在主案件
+  {
+    ...base,
+    id: "CHENGYING-ISO14064-2026-01", customerId: "c4", item: "ISO 14064-1 組織溫室氣體盤查", category: "新案", year: "2026", owner: "con1", verifier: "SGS", contractSessions: 8,
+    folder: folder("承穎印刷-ISO14064-2026", [...STAFF, "con1"]),
+    review: "approved",
+    reviewLog: [
+      { time: "2026/09/24 16:20", by: "con1", action: "送出審核" },
+      { time: "2026/09/28 10:30", by: "partner", action: "內容核可", stage: "內容" },
+      { time: "2026/09/30 15:10", by: "exec1", action: "核價核可", stage: "核價" },
+    ],
+    pricing: { coaching: tier(380000, 348000, 0), audit: tier(65000, 60000, 0) },
+    milestones: { visit: "2026-09-10", proposalSent: "2026-10-02", signed: "2026-10-08", courseStart: "2026-10-20", audits: [] },
+    periods: [
+      { id: "p1", n: 1, pct: 50, amount: 378500, trigger: "開課", requestedAt: "2026-10-21", requestedBy: "con1", invoiceNo: "QA-28350172", invoiceDate: "2026-10-23", invoiceKind: "電子發票" },
+      { id: "p2", n: 2, pct: 50, amount: 378500, trigger: "取證" },
+    ],
+    invoiceItem: "ISO 14064-1、ISO 16759、ISO 14001 輔導服務費", invoiceNote: "合併 3 項報價優惠",
+    ownerLog: [{ time: "2026/09/15 10:00", from: "—", to: "con1", by: "admin1" }],
+    createdAt: "2026/09/15", createdBy: "admin1",
+  },
+  {
+    ...base,
+    id: "CHENGYING-ISO16759-2026-01", customerId: "c4", item: "ISO 16759", category: "新案", year: "2026", owner: "con2", coOwners: ["con1"], verifier: "SGS", contractSessions: 4,
+    folder: folder("承穎印刷-ISO16759-2026", [...STAFF, "con2", "con1"]),
+    review: "approved",
+    pricing: { coaching: tier(300000, 274000, 0), audit: tier(45000, 40000, 0) },
+    milestones: { visit: "2026-09-10", proposalSent: "2026-10-02", signed: "2026-10-08", audits: [] },
+    invoiceItem: "ISO 16759 輔導服務費",
+    ownerLog: [{ time: "2026/09/15 10:02", from: "—", to: "con2", by: "admin1" }],
+    createdAt: "2026/09/15", createdBy: "admin1",
+  },
+  {
+    ...base,
+    id: "CHENGYING-ISO14001-2026-01", customerId: "c4", item: "ISO 14001", category: "新案", year: "2026", owner: "ext", verifier: "SGS", contractSessions: 5,
+    folder: folder("承穎印刷-ISO14001-2026", [...STAFF, "ext"]),
+    review: "approved",
+    pricing: { coaching: tier(160000, 140000, 0), audit: tier(30000, 25000, 0) },
+    // 回簽日刻意留空：示範「同組 10/8・採用」
+    milestones: { visit: "2026-09-10", proposalSent: "2026-10-02", courseStart: "2026-10-22", audits: [] },
+    invoiceItem: "ISO 14001 環境管理系統輔導服務費",
+    ownerLog: [{ time: "2026/09/15 10:04", from: "—", to: "ext", by: "admin1" }],
+    createdAt: "2026/09/15", createdBy: "admin1",
+  },
 ]);
+
+export const quoteGroupsSeed: QuoteGroup[] = [
+  {
+    id: "qg1",
+    mainCaseId: "CHENGYING-ISO14064-2026-01",
+    caseIds: ["CHENGYING-ISO14064-2026-01", "CHENGYING-ISO16759-2026-01", "CHENGYING-ISO14001-2026-01"],
+    total: 757000,
+    quoteFile: { name: "承穎印刷-企劃書-261002-signed", url: "https://drive.google.com/file/d/1CY261002qg1signed/view" },
+    note: "A＋B＋C 原價 887,000，長期合作夥伴優惠價",
+    createdAt: "2026/09/15",
+    createdBy: "admin1",
+  },
+];
 
 const ev = (
   id: string,
@@ -483,6 +543,14 @@ export const eventsSeed: CalEvent[] = [
   ),
   ev("hca", "con2", "2026-09-22", "和昌食品 HACCP 稽核（SGS）", "稽核", undefined, "09:00", "17:00", "和昌食品 屏東廠"),
   ev("wx1", "con2", "2026-11-05", "維新製衣 SMETA 需求訪談", "拜訪", undefined, "14:00", "15:30", "維新製衣 內湖總部"),
+  // 承穎印刷報價組：三筆案件各自排課
+  ...["10-20", "11-03", "11-17"].map((d, i) =>
+    ev(`cy${i + 1}`, "con1", `2026-${d}`, `承穎印刷 ISO 14064-1 第${i + 1}堂`, "排課", "CHENGYING-ISO14064-2026-01", "09:30", "16:30", "承穎印刷 永康廠"),
+  ),
+  ...["10-22", "11-05"].map((d, i) =>
+    ev(`cye${i + 1}`, "ext", `2026-${d}`, `承穎印刷 ISO 14001 第${i + 1}堂`, "排課", "CHENGYING-ISO14001-2026-01", "13:30", "17:00", "承穎印刷 永康廠"),
+  ),
+  ev("cyp1", "con2", "2026-11-10", "承穎印刷 ISO 16759 第1堂", "排課", "CHENGYING-ISO16759-2026-01", "09:30", "12:30", "承穎印刷 永康廠"),
 ];
 
 const threadsBase: EmailThread[] = [
@@ -924,11 +992,14 @@ export const auditSeed: AuditEntry[] = [
   { id: "a4", time: "2026/10/27 10:15", actor: "exec1", module: "案件", caseId: "CHENGYING-FSC-2026-01", target: "審核", action: "核價核可", before: "核價審核中", after: "已報價待回簽" },
   { id: "a5", time: "2026/10/27 10:05", actor: "admin2", module: "案件", caseId: "WEIXIN-SMETA-2026-01", target: "案件", action: "建立案件", after: "WEIXIN-SMETA-2026-01" },
   { id: "a6", time: "2026/10/27 09:50", actor: "exec1", module: "成員與權限", target: "yian.chen@staygold-demo.com", action: "寄送邀請", after: "顧問" },
+  { id: "a15", time: "2026/10/23 16:40", actor: "fin", module: "財務", caseId: "CHENGYING-ISO14064-2026-01", target: "第 1 期發票", action: "登記發票已開立", after: "QA-28350172" },
   { id: "a7", time: "2026/10/23 11:30", actor: "partner", module: "案件", caseId: "TAIYA-仁武廠-ISO14064-2026-01", target: "審核", action: "內容核可", before: "內容審核中", after: "核價審核中" },
   { id: "a8", time: "2026/10/22 14:25", actor: "exec1", module: "案件", caseId: "JIAHE-ISO14067-2026-01", target: "審核", action: "核價退回", before: "核價審核中", after: "企劃書撰寫中" },
+  { id: "a14", time: "2026/10/21 11:05", actor: "con1", module: "財務", caseId: "CHENGYING-ISO14064-2026-01", target: "第 1 期發票", action: "申請開立", after: "未稅 $378,500" },
   { id: "a9", time: "2026/10/21 09:30", actor: "admin2", module: "客戶", target: "森茂木業", action: "新增客戶" },
   { id: "a10", time: "2026/10/15 15:20", actor: "admin1", module: "案件", caseId: "LVNENG-ISCCPLUS-2026-01", target: "里程碑", action: "登記回簽日", before: "—", after: "2026/10/15" },
   { id: "a11", time: "2026/10/14 18:02", actor: "con1", module: "案件", caseId: "HONGSHUO-ISO9001-2026-01", target: "里程碑", action: "採用行事曆候選日期：稽核日", after: "2026/10/14" },
+  { id: "a16", time: "2026/09/15 10:06", actor: "admin1", module: "案件", caseId: "CHENGYING-ISO14064-2026-01", refId: "qg1", target: "報價組", action: "建立報價組", after: "CHENGYING-ISO14064-2026-01＋CHENGYING-ISO16759-2026-01＋CHENGYING-ISO14001-2026-01" },
   { id: "a12", time: "2026/09/02 15:10", actor: "fin", module: "財務", caseId: "HONGSHUO-ISO9001-2026-01", target: "第 2 期發票", action: "登記發票已開立", after: "QA-27936615" },
   { id: "a13", time: "2026/08/12 10:30", actor: "fin", module: "財務", caseId: "SINJI-ISCC-2026-01", target: "第 1 期發票", action: "登記發票已開立", after: "QA-27719054" },
 ];

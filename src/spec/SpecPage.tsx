@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Lock, MousePointerClick, RotateCcw, Target } from "lucide-react";
-import { GROUPS, NOTE_LABEL, NOTIFS, type Note, type Screen, type Table } from "./screens";
+import { GROUPS, GUIDES, NOTE_LABEL, NOTIFS, type Guide, type Note, type Screen, type Table } from "./screens";
 import { BrandMark } from "../components/brand";
 import { cn } from "../lib/utils";
 
@@ -212,6 +212,71 @@ function NotifTable({ types }: { types: string[] }) {
   );
 }
 
+// 操作指引：上方可操作的畫面，下方編號步驟（每步可開啟對應畫面）與常見問題
+function GuideSection({ g, index }: { g: Guide; index: string }) {
+  return (
+    <section id={g.id} className="scroll-mt-6 py-10">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
+        <span className="font-mono text-[12px] text-ink-400">{index}</span>
+        <h3 className="text-[19px] font-semibold tracking-tight text-ink-900">{g.title}</h3>
+      </div>
+      <p className="mt-3 max-w-3xl text-[13.5px] leading-relaxed text-ink-600">{g.intro}</p>
+      <div className="mt-5 grid grid-cols-[minmax(0,1.55fr)_minmax(320px,1fr)] gap-8">
+        <div className="min-w-0">
+          <div className="sticky top-6">
+            <LiveFrame src={g.src} title={g.title} />
+          </div>
+        </div>
+        <div className="min-w-0 space-y-6">
+          <div>
+            <p className="text-[11.5px] font-semibold uppercase tracking-wider text-ink-400">步驟</p>
+            <ol className="mt-2 space-y-3.5">
+              {g.steps.map((st, i) => (
+                <li key={st.title} className="flex gap-2.5">
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-brand-500 text-[11px] font-semibold text-white">{i + 1}</span>
+                  <div className="min-w-0 text-[13px] leading-relaxed">
+                    <p className="font-semibold text-ink-900">{st.title}</p>
+                    {st.body.map((b) => (
+                      <p key={b} className="text-ink-700">
+                        {b}
+                      </p>
+                    ))}
+                    {st.src && (
+                      <a href={st.src} target="_blank" rel="noreferrer" className="mt-0.5 inline-flex items-center gap-1 text-[12.5px] font-medium text-brand-700 hover:underline">
+                        開啟這一步的畫面
+                        <ArrowUpRight className="size-3.5" />
+                      </a>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+          <div>
+            <p className="text-[11.5px] font-semibold uppercase tracking-wider text-ink-400">常見問題</p>
+            <dl className="mt-2 divide-y divide-ink-100 overflow-hidden rounded-xl border border-ink-200 bg-white">
+              {g.faq.map((f) => (
+                <div key={f.q} className="px-3.5 py-2.5 text-[13px] leading-relaxed">
+                  <dt className="font-medium text-ink-900">{f.q}</dt>
+                  <dd className="mt-0.5 text-ink-600">{f.a}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+          {g.notes && (
+            <div className="space-y-2">
+              <p className="text-[11.5px] font-semibold uppercase tracking-wider text-ink-400">備註</p>
+              {g.notes.map((n) => (
+                <NoteTag key={n.text} n={n} />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 const PRD_SECTIONS: [string, string][] = [
   ["1.4", "系統流程優化"],
   ["1.6", "產品資訊架構圖"],
@@ -245,8 +310,8 @@ export function SpecPage() {
       },
       { rootMargin: "-20% 0px -70% 0px" },
     );
-    flat.forEach(({ s }) => {
-      const el = document.getElementById(s.id);
+    [...flat.map(({ s }) => s.id), ...GUIDES.map((g) => g.id)].forEach((id) => {
+      const el = document.getElementById(id);
       if (el) io.observe(el);
     });
     return () => io.disconnect();
@@ -290,6 +355,21 @@ export function SpecPage() {
               </div>
             </div>
           ))}
+          <div>
+            <p className="px-2 text-[11px] font-semibold uppercase tracking-wider text-ink-400">操作指引</p>
+            <div className="mt-1.5 space-y-0.5">
+              {GUIDES.map((g, i) => (
+                <a
+                  key={g.id}
+                  href={`#${g.id}`}
+                  className={cn("flex gap-2 rounded-md px-2 py-1.5 text-[12.5px] transition-colors", active === g.id ? "bg-brand-50 font-medium text-brand-800" : "text-ink-600 hover:bg-ink-50 hover:text-ink-900")}
+                >
+                  <span className="w-9 shrink-0 font-mono text-[11px] text-ink-400">G{i + 1}</span>
+                  {g.title}
+                </a>
+              ))}
+            </div>
+          </div>
           <a href="#coverage" className="block rounded-md px-2 py-1.5 text-[12.5px] font-medium text-ink-700 hover:bg-ink-50">
             PRD 節次對照表
           </a>
@@ -331,6 +411,16 @@ export function SpecPage() {
                 <ScreenSection key={s.id} s={s} index={`S${gi + 1}.${si + 1}`} />
               ))}
             </div>
+          ))}
+        </div>
+
+        <div id="guides" className="mt-16">
+          <div className="flex items-baseline gap-3 border-b-2 border-ink-900 pb-3">
+            <h2 className="text-[22px] font-semibold tracking-tight">操作指引</h2>
+            <span className="text-[12.5px] text-ink-500">跨畫面的操作步驟</span>
+          </div>
+          {GUIDES.map((g, i) => (
+            <GuideSection key={g.id} g={g} index={`G${i + 1}`} />
           ))}
         </div>
 

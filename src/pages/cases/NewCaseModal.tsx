@@ -3,9 +3,10 @@ import { CheckCircle2, CopyPlus, FilePlus2, FolderTree, Hash } from "lucide-reac
 import { useStore } from "../../lib/store";
 import { INDUSTRIES, REGIONS, VERIFIERS } from "../../lib/seed";
 import type { Case, Customer } from "../../lib/types";
-import { Button, Field, Input, Modal, Segmented, Select } from "../../components/ui";
+import { Button, Checkbox, Field, Input, Modal, Segmented, Select } from "../../components/ui";
 import { casePrefix, cn, folderL3, nextCaseId, nowStamp, uid } from "../../lib/utils";
 import { renewalYear } from "../../lib/caseOps";
+import { QUOTE_GROUP_LABEL } from "../../lib/quote";
 
 type Mode = "new" | "copy";
 
@@ -17,7 +18,7 @@ export function NewCaseModal({
 }: {
   open: boolean;
   onClose: () => void;
-  preset?: { customerId?: string; newCustomer?: Partial<Customer>; item?: string; mode?: Mode; copyFrom?: string };
+  preset?: { customerId?: string; newCustomer?: Partial<Customer>; item?: string; mode?: Mode; copyFrom?: string; quoteWith?: string };
   onCreated?: (c: Case) => void;
 }) {
   const s = useStore();
@@ -25,7 +26,12 @@ export function NewCaseModal({
   const defaultOwner = consultants.some((m) => m.id === s.me.id) ? s.me.id : "";
   const [mode, setMode] = useState<Mode>(preset?.mode ?? "new");
   const [custMode, setCustMode] = useState<"exist" | "new">(preset?.newCustomer ? "new" : "exist");
-  const [customerId, setCustomerId] = useState(preset?.customerId ?? "");
+  const presetQuote = s.cases.find((c) => c.id === preset?.quoteWith);
+  const [customerId, setCustomerId] = useState(preset?.customerId ?? presetQuote?.customerId ?? "");
+  // 與既有案件同一份報價：勾選後選一筆案件，建立後加入它的報價組（沒有組就以它為主案件建組）
+  const [quoteOn, setQuoteOn] = useState(!!presetQuote);
+  const [quoteWith, setQuoteWith] = useState(presetQuote?.id ?? "");
+  const [quoteAll, setQuoteAll] = useState(false);
   const [nc, setNc] = useState({
     short: preset?.newCustomer?.short ?? "",
     enCode: preset?.newCustomer?.enCode ?? "",
@@ -88,11 +94,23 @@ export function NewCaseModal({
   const folderName = draftCustomer && item ? folderL3(draftCustomer, effectiveSite, item, year) : "";
   const valid = !!caseId && !!owner && (mode === "new" || !!prev);
 
+  // 同一份報價的候選：預設同客戶（含其他廠區）與集團關係客戶的案件，可切換顯示其他客戶
+  const quoteCandidates = useMemo(() => {
+    const cid = existing?.id;
+    const group = new Set(s.relations.filter((r) => r.type === "集團" && (r.from === cid || r.to === cid)).flatMap((r) => [r.from, r.to]));
+    return s.visibleCases
+      .filter((c) => quoteAll || c.customerId === cid || group.has(c.customerId) || c.id === quoteWith)
+      .sort((a, b) => Number(b.customerId === cid) - Number(a.customerId === cid) || b.year.localeCompare(a.year) || a.id.localeCompare(b.id));
+  }, [s.visibleCases, s.relations, existing?.id, quoteAll, quoteWith]);
+
   const copyable = useMemo(() => s.visibleCases.filter((c) => !s.cases.some((x) => x.previousCase === c.id)).sort((a, b) => b.year.localeCompare(a.year)), [s.visibleCases, s.cases]);
 
   const reset = () => {
     setMode(preset?.mode ?? "new");
-    setCustomerId(preset?.customerId ?? "");
+    setCustomerId(preset?.customerId ?? presetQuote?.customerId ?? "");
+    setQuoteOn(!!presetQuote);
+    setQuoteWith(presetQuote?.id ?? "");
+    setQuoteAll(false);
     setCopyFrom(preset?.copyFrom ?? "");
     setItem(preset?.item ?? "");
     setSite("");
@@ -128,7 +146,9 @@ export function NewCaseModal({
     s.addCase(c, custMode === "new" && mode === "new" ? draftCustomer : undefined);
     s.log({ module: "案件", caseId: c.id, target: "案件", action: mode === "copy" ? "複製舊案件建立案件" : "建立案件", before: prev?.id, after: c.id });
     if (custMode === "new" && mode === "new") s.log({ module: "客戶", target: draftCustomer.short, action: "新增客戶" });
-    s.toast(`已建立案件 ${c.id}`);
+    // 加入報價組：提示上的「復原」只撤銷加入，不刪除案件
+    if (mode === "new" && quoteOn && quoteWith) s.joinQuote(c.id, quoteWith, `已建立案件 ${c.id}，並加入 ${quoteWith} 的${QUOTE_GROUP_LABEL}`);
+    else s.toast(`已建立案件 ${c.id}`);
     onClose();
     reset();
     if (onCreated) onCreated(c);
@@ -231,7 +251,7 @@ export function NewCaseModal({
           </>
         ) : (
           <>
-            <Field label="複製哪一個舊案件" required>
+            <Field label="複製哪一個舊案件" required hint="複製舊案件用於續證。同一份報價的多個項目，請用「新案件」並勾選「與既有案件同一份報價」。">
               <Select value={copyFrom} onChange={pickPrev} placeholder="選擇前案" options={copyable.map((c) => ({ value: c.id, label: `${c.id}（${s.statusOf(c)}）` }))} />
             </Field>
             {existing && (
@@ -280,6 +300,32 @@ export function NewCaseModal({
               <Select value={verifier} onChange={setVerifier} placeholder={prev?.verifier || "尚未確定"} options={VERIFIERS} />
             </Field>
           </div>
+          {mode === "new" && (
+            <div className="mt-3">
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-ink-800">
+                <Checkbox checked={quoteOn} onChange={setQuoteOn} />
+                與既有案件同一份報價
+              </label>
+              {quoteOn && (
+                <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 pl-6">
+                  <Select
+                    value={quoteWith}
+                    onChange={setQuoteWith}
+                    placeholder={quoteCandidates.length ? "選擇同一份報價的案件" : "這個客戶還沒有其他案件"}
+                    options={quoteCandidates.map((c) => {
+                      const g = s.quoteOf(c);
+                      return { value: c.id, label: `${c.id}・${c.item}`, hint: g ? `已在${QUOTE_GROUP_LABEL}・${g.caseIds.length} 件` : s.statusOf(c) };
+                    })}
+                  />
+                  <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-ink-500">
+                    <Checkbox checked={quoteAll} onChange={setQuoteAll} />
+                    顯示其他客戶
+                  </label>
+                  <p className="col-span-2 text-[11.5px] text-ink-400">建立後加入該案件的{QUOTE_GROUP_LABEL}，金額只算一次、分期與發票登記在主案件；Drive 資料夾仍各自綁定。</p>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-3 rounded-xl border border-dashed border-ink-300 bg-white p-4">

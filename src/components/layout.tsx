@@ -29,6 +29,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { DEMO_ACCOUNTS, useStore, type Route } from "../lib/store";
+import { NOT_MEMBER_MSG } from "../lib/quote";
 import { cn, openParam } from "../lib/utils";
 import { Avatar, Badge, Button, Field, Input, Kbd, MenuItem, Modal, Popover, Segmented, ease, spring } from "./ui";
 import { BrandMark } from "./brand";
@@ -424,7 +425,7 @@ export function openNotif(s: ReturnType<typeof useStore>, n: { goto: string; cas
   if (n.goto === "finance" && s.perms.financeCenter) return s.go({ page: "finance", tab: "todo" });
   if (n.caseId) {
     const visible = s.visibleCases.some((c) => c.id === n.caseId);
-    if (!visible) return s.toast("此案件不在你的檢視範圍內", "warn");
+    if (!visible) return s.toast(NOT_MEMBER_MSG, "warn");
     return s.go({ page: "case", id: n.caseId, tab: n.goto === "finance" ? "finance" : n.tab });
   }
 }

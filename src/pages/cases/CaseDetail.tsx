@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, Building2, CalendarDays, Check, Copy, CopyPlus, Ellipsis, FolderOpen, LayoutDashboard, Link2, Mail, UserRoundCog, Wallet } from "lucide-react";
+import { ArrowUpRight, Building2, CalendarDays, Check, Copy, CopyPlus, Ellipsis, FolderOpen, Layers, LayoutDashboard, Link2, Mail, UserRoundCog, Wallet } from "lucide-react";
 import { useStore } from "../../lib/store";
 import { createRenewal } from "../../lib/caseOps";
 import { STATUSES, STATUS_PHASE, cn, nowStamp } from "../../lib/utils";
@@ -13,6 +13,7 @@ import { ScheduleTab } from "./tabs/ScheduleTab";
 import { FinanceTab } from "./tabs/FinanceTab";
 import { ActivityButton } from "../../components/Activity";
 import { CustomerTab } from "./tabs/CustomerTab";
+import { QuoteGroupBar, QuoteJoinModal } from "./QuoteGroupBar";
 
 type Tab = "overview" | "email" | "docs" | "schedule" | "finance" | "customer";
 
@@ -22,6 +23,7 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
   const [tab, setTab] = useState<Tab>((initial as Tab) ?? "overview");
   const [copied, setCopied] = useState(false);
   const [reassign, setReassign] = useState(false);
+  const [joining, setJoining] = useState(false);
   if (!c || !s.visibleCases.some((x) => x.id === id)) return <Empty title="找不到這個案件，或不在你的檢視範圍內" />;
   const cu = s.customerOf(c);
   const st = s.statusOf(c);
@@ -32,6 +34,7 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
   // 從通知或連結指定到沒有權限的分頁時，改顯示概覽，不留空白頁
   const hidden: Partial<Record<Tab, boolean>> = { email: !s.perms.caseEmail, docs: !s.perms.caseDocs, schedule: !s.perms.caseSchedule, finance: !s.perms.financeAmounts };
   const current: Tab = hidden[tab] ? "overview" : tab;
+  const qg = s.quoteOf(c);
 
   return (
     <div>
@@ -92,7 +95,8 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
                 <ArrowUpRight className="size-3.5 text-ink-400" />
               </a>
             )}
-            <ActivityButton title="本案件" match={(a) => a.caseId === c.id} showCase={false} />
+            {/* 報價組層級的異動（refId 為組 id）也列在同組各案件 */}
+            <ActivityButton title="本案件" match={(a) => a.caseId === c.id || (!!qg && a.refId === qg.id)} showCase={false} />
             <Popover
               align="right"
               width={220}
@@ -107,6 +111,11 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
                   {s.perms.casesEdit && (
                     <MenuItem icon={<UserRoundCog />} onClick={() => (setReassign(true), close())}>
                       變更負責人
+                    </MenuItem>
+                  )}
+                  {!qg && s.canEditCase(c.id) && (
+                    <MenuItem icon={<Layers />} onClick={() => (setJoining(true), close())}>
+                      與其他案件同一份報價…
                     </MenuItem>
                   )}
                   {s.perms.casesCreate && !renewal && (
@@ -127,7 +136,9 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
           </div>
         </div>
 
-        <div className="mt-6">
+        <QuoteGroupBar c={c} onJoin={() => setJoining(true)} />
+
+        <div className={cn(qg ? "mt-4" : "mt-6")}>
           <ProgressPanel
             c={c}
             goReview={() => {
@@ -162,6 +173,7 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
         {current === "customer" && <CustomerTab c={c} />}
       </motion.div>
       <ReassignModal open={reassign} onClose={() => setReassign(false)} caseId={c.id} />
+      {joining && <QuoteJoinModal c={c} onClose={() => setJoining(false)} />}
     </div>
   );
 }

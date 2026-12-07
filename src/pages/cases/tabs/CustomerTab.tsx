@@ -1,9 +1,10 @@
-import { Building2, Factory, FolderOpen, Lock } from "lucide-react";
+import { Building2, ChevronRight, Factory, FolderOpen, Lock } from "lucide-react";
 import { useStore } from "../../../lib/store";
 import type { Case } from "../../../lib/types";
 import { cn, fmtDate } from "../../../lib/utils";
 import { Avatar, Badge, Button, Card, KV, StatusPill, td, th } from "../../../components/ui";
 import { RelationGraph } from "../../../components/RelationGraph";
+import { NOT_MEMBER_MSG } from "../../../lib/quote";
 
 // PRD 1.6 案件詳情「客戶」分頁：客戶主檔、歷屆案件、客戶關係
 export function CustomerTab({ c }: { c: Case }) {
@@ -75,6 +76,7 @@ export function CustomerTab({ c }: { c: Case }) {
                 <th className={th}>負責人</th>
                 <th className={th}>Drive 資料夾</th>
                 <th className={th}>證書到期</th>
+                <th className={cn(th, "w-10")} />
               </tr>
             </thead>
             <tbody>
@@ -83,8 +85,8 @@ export function CustomerTab({ c }: { c: Case }) {
                 return (
                   <tr
                     key={x.id}
-                    onClick={() => visible && x.id !== c.id && s.go({ page: "case", id: x.id })}
-                    className={cn(x.id === c.id ? "bg-brand-50/40" : visible && "cursor-pointer hover:bg-ink-25")}
+                    onClick={() => (x.id === c.id ? undefined : visible ? s.go({ page: "case", id: x.id }) : s.toast(NOT_MEMBER_MSG, "info"))}
+                    className={cn("group", x.id === c.id ? "bg-brand-50/40" : "cursor-pointer hover:bg-ink-25")}
                   >
                     <td className={cn(td, "pl-5 font-mono text-[12px]")}>
                       {x.id}
@@ -111,6 +113,7 @@ export function CustomerTab({ c }: { c: Case }) {
                       )}
                     </td>
                     <td className={cn(td, "tabular-nums text-ink-600")}>{fmtDate(x.milestones.certExpiry)}</td>
+                    <td className={td}>{x.id === c.id ? null : visible ? <ChevronRight className="size-4 text-ink-300 group-hover:text-brand-600" /> : <Lock className="size-3.5 text-ink-300" />}</td>
                   </tr>
                 );
               })}

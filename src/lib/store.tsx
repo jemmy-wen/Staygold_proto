@@ -9,6 +9,7 @@ import {
   membersSeed,
   notifHistorySeed,
   payablesSeed,
+  quoteGroupsSeed,
   relationsSeed,
   settingsSeed,
   threadsSeed,
@@ -29,11 +30,13 @@ import type {
   Notif,
   NotifHit,
   Payable,
+  QuoteGroup,
   RolePreset,
   Settings,
   Travel,
 } from "./types";
-import { STAGE_DEFAULT, caseStatus, deriveStatus, nowStamp, param, uid } from "./utils";
+import { STAGE_DEFAULT, caseStatus, deriveStatus, fmtDate, nowStamp, param, uid } from "./utils";
+import { MAIN_LABEL, QUOTE_GROUP_LABEL, contractTotalOf, groupOf, missingInvoiceOf, roleOf, type GroupDateKey } from "./quote";
 
 // 從總覽帶入案件列表的條件：ids 為總覽已算好的案件，label 顯示在篩選列
 export type CaseFilter = { status?: CaseStatus[]; view?: string; ids?: string[]; label?: string; layout?: CaseLayout; group?: CaseGroup };
@@ -71,6 +74,39 @@ type State = {
   views: SavedView[];
   audit: AuditEntry[];
   settings: Settings;
+  quoteGroups: QuoteGroup[];
+};
+
+// 報價組異動的快照：只含報價組與受影響案件的分期、開票內容與審核進度，復原時整批還原
+type QuoteSnap = { groups: QuoteGroup[]; cases: Record<string, Pick<Case, "periods" | "invoiceItem" | "invoiceNote" | "review">> };
+const snapOf = (s: State, ids: string[]): QuoteSnap => ({
+  groups: s.quoteGroups,
+  cases: Object.fromEntries(s.cases.filter((c) => ids.includes(c.id)).map((c) => [c.id, { periods: c.periods, invoiceItem: c.invoiceItem, invoiceNote: c.invoiceNote, review: c.review }])),
+});
+const restoreSnap = (s: State, snap: QuoteSnap): State => ({
+  ...s,
+  quoteGroups: snap.groups,
+  cases: s.cases.map((c) => (snap.cases[c.id] ? { ...c, ...snap.cases[c.id] } : c)),
+});
+
+// 換主案件：舊主案件的分期、品名、發票備註搬到新主案件（含已開立）；新主案件原有的分期接在後面並重排期數，期別 id 撞號時重產
+const moveMain = (s: State, g: QuoteGroup, to: string): State => {
+  const from = s.cases.find((c) => c.id === g.mainCaseId);
+  const target = s.cases.find((c) => c.id === to);
+  if (!from || !target || from.id === to) return s;
+  const used = new Set(from.periods.map((p) => p.id));
+  const periods = [...from.periods, ...target.periods.map((p) => (used.has(p.id) ? { ...p, id: uid("p") } : p))].map((p, i) => ({ ...p, n: i + 1 }));
+  return {
+    ...s,
+    quoteGroups: s.quoteGroups.map((x) => (x.id === g.id ? { ...x, mainCaseId: to } : x)),
+    cases: s.cases.map((c) =>
+      c.id === to
+        ? { ...c, periods, invoiceItem: from.invoiceItem, invoiceNote: from.invoiceNote }
+        : c.id === from.id
+          ? { ...c, periods: [], invoiceItem: target.invoiceItem, invoiceNote: target.invoiceNote }
+          : c,
+    ),
+  };
 };
 
 const initialState = (): State => ({
@@ -85,6 +121,7 @@ const initialState = (): State => ({
   views: [],
   audit: structuredClone(auditSeed),
   settings: structuredClone(settingsSeed),
+  quoteGroups: structuredClone(quoteGroupsSeed),
 });
 
 function hitsOf(s: State) {
@@ -122,6 +159,9 @@ const loadStageColors = (): Record<string, string> => {
 function useStoreValue() {
   const [stageColors, setStageColors] = useState<Record<string, string>>(loadStageColors);
   const [state, setState] = useState<State>(initialState);
+  // toast 的按鈕可能在幾秒後才按，期間資料可能已變；需要讀最新資料的動作改讀這個 ref
+  const latest = useRef(state);
+  latest.current = state;
   const [screen, setScreen] = useState<Screen>(() => (param("screen") as Screen) ?? (param("as") ? "app" : "login"));
   const [userId, setUserId] = useState<string>(() => param("as") ?? "exec1");
   const [inviteId, setInviteId] = useState<string | null>(() => param("member"));
@@ -129,6 +169,8 @@ function useStoreValue() {
   const [route, setRoute] = useState<Route>(() => {
     const page = param("page");
     if (!page) return { page: "dashboard" };
+    // 案件列表可由網址指定分組，例如 page=cases&group=quote
+    if (page === "cases" && param("group") === "quote") return { page: "cases", filter: { group: "quote" } };
     return { page, id: param("id") ?? undefined, tab: param("tab") ?? undefined, threadId: param("thread") ?? undefined, memberId: param("memberId") ?? undefined } as Route;
   });
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -203,6 +245,37 @@ function useStoreValue() {
     [state.customers],
   );
   const memberOf = useCallback((id?: string) => state.members.find((x) => x.id === id), [state.members]);
+  // 報價組便利函式（比照 statusOf）
+  const quoteOf = useCallback((c: Pick<Case, "id">) => groupOf(state.quoteGroups, c.id), [state.quoteGroups]);
+  const quoteRole = useCallback((c: Pick<Case, "id">) => roleOf(state.quoteGroups, c.id), [state.quoteGroups]);
+  const totalOf = useCallback((c: Case) => contractTotalOf(c, state.quoteGroups), [state.quoteGroups]);
+  const missingInvoiceFn = useCallback((c: Case) => missingInvoiceOf(c, state.quoteGroups, state.cases, statusOf), [state.quoteGroups, state.cases, statusOf]);
+  // 可管理報價組、可代為寫入日期：有登記權限，且案件在自己的檢視範圍內
+  const canEditCase = useCallback((id: string) => perms.casesEdit && visibleCases.some((c) => c.id === id), [perms.casesEdit, visibleCases]);
+
+  // 報價組異動：先存快照再寫入；toast 附「復原」，復原整批還原並記一筆異動紀錄
+  const quoteChange = (ids: string[], fn: (s: State) => State, msg: string, logEntry: Omit<AuditEntry, "id" | "time" | "actor">, tone: Toast["tone"] = "success") => {
+    let snap: QuoteSnap | null = null;
+    setState((s) => {
+      snap = snapOf(s, ids);
+      return fn(s);
+    });
+    log(logEntry);
+    toast(msg, tone, {
+      label: "復原",
+      run: () => {
+        if (!snap) return;
+        const back = snap;
+        setState((s) => restoreSnap(s, back));
+        log({ ...logEntry, action: `復原：${logEntry.action}`, before: logEntry.after, after: logEntry.before });
+      },
+    });
+  };
+  const caseLabel = (id: string) => {
+    const c = state.cases.find((x) => x.id === id);
+    // 同客戶不同廠區常是同一個驗證項目，加上廠區才分得出來
+    return c ? (c.site ? `${c.item}（${c.site}）` : c.item) : id;
+  };
 
   const actions = {
     go: (r: Route) =>
@@ -325,6 +398,124 @@ function useStoreValue() {
     removeMember: (id: string) => setState((s) => ({ ...s, members: s.members.filter((m) => m.id !== id) })),
     updateCase: (id: string, fn: (c: Case) => Case) =>
       setState((s) => ({ ...s, cases: s.cases.map((c) => (c.id === id ? fn(c) : c)) })),
+    // 加入報價組：對方沒有組就建組（對方當主案件，合計預設為對方目前的特惠價合計，承接「主案件填總額、其他填 0」的既有資料）；
+    // 有組就加入。加入的案件審核進度改成和主案件相同。已在其他組的案件不處理（兩組合併不做）
+    joinQuote: (caseId: string, withCaseId: string, msg?: string) => {
+      if (caseId === withCaseId || groupOf(state.quoteGroups, caseId)?.caseIds.includes(withCaseId)) return;
+      const existing = groupOf(state.quoteGroups, withCaseId);
+      const gid = existing?.id ?? uid("qg");
+      const mainId = existing?.mainCaseId ?? withCaseId;
+      quoteChange(
+        [caseId, withCaseId],
+        (s) => {
+          if (groupOf(s.quoteGroups, caseId)) return s;
+          const main = s.cases.find((c) => c.id === mainId);
+          const other = s.cases.find((c) => c.id === withCaseId);
+          if (!main || !other) return s;
+          const g = groupOf(s.quoteGroups, withCaseId);
+          const quoteGroups = g
+            ? s.quoteGroups.map((x) => (x.id === g.id ? { ...x, caseIds: [...x.caseIds, caseId] } : x))
+            : [...s.quoteGroups, { id: gid, mainCaseId: withCaseId, caseIds: [withCaseId, caseId], total: contractTotalOf(other, s.quoteGroups), createdAt: nowStamp().slice(0, 10), createdBy: userId }];
+          return { ...s, quoteGroups, cases: s.cases.map((c) => (c.id === caseId ? { ...c, review: main.review } : c)) };
+        },
+        msg ?? `已將 ${caseLabel(caseId)} 加入 ${caseLabel(mainId)} 的${QUOTE_GROUP_LABEL}`,
+        { module: "案件", caseId: mainId, refId: gid, target: QUOTE_GROUP_LABEL, action: existing ? "加入報價組" : "建立報價組", after: existing ? caseId : `${withCaseId}＋${caseId}` },
+      );
+    },
+    // 移出報價組：非主案件直接移出（審核進度保留）；主案件且還有其他成員時，先換主再移出，一次復原；最後一筆移出時刪除該組
+    leaveQuote: (caseId: string, newMainId?: string) => {
+      const g = groupOf(state.quoteGroups, caseId);
+      if (!g) return;
+      const isMain = g.mainCaseId === caseId;
+      const rest = g.caseIds.filter((id) => id !== caseId);
+      if (isMain && rest.length && !newMainId) return;
+      const moved = isMain && newMainId ? state.cases.find((c) => c.id === caseId)?.periods.length ?? 0 : 0;
+      const last = rest.length === 0;
+      quoteChange(
+        [caseId, ...(newMainId ? [newMainId] : [])],
+        (s) => {
+          const cur = s.quoteGroups.find((x) => x.id === g.id);
+          if (!cur) return s;
+          let next = isMain && newMainId ? moveMain(s, cur, newMainId) : s;
+          next = { ...next, quoteGroups: last ? next.quoteGroups.filter((x) => x.id !== g.id) : next.quoteGroups.map((x) => (x.id === g.id ? { ...x, caseIds: x.caseIds.filter((id) => id !== caseId) } : x)) };
+          return next;
+        },
+        last
+          ? `已移出${QUOTE_GROUP_LABEL}，合約總額改回本案的特惠價`
+          : isMain && newMainId
+            ? `已改由 ${caseLabel(newMainId)} 當${MAIN_LABEL}並移出本案${moved ? `，${moved} 期分期已搬到新的${MAIN_LABEL}` : ""}`
+            : `已將 ${caseLabel(caseId)} 移出${QUOTE_GROUP_LABEL}`,
+        { module: "案件", caseId: newMainId ?? g.mainCaseId, refId: g.id, target: QUOTE_GROUP_LABEL, action: last ? "刪除報價組" : "移出報價組", before: caseId, after: newMainId ? `${MAIN_LABEL}改為 ${newMainId}` : undefined },
+      );
+    },
+    // 設為主案件：分期、品名、發票備註一起搬到新主案件（含已開立），可復原
+    setQuoteMain: (groupId: string, caseId: string) => {
+      const g = state.quoteGroups.find((x) => x.id === groupId);
+      if (!g || g.mainCaseId === caseId || !g.caseIds.includes(caseId)) return;
+      const n = state.cases.find((c) => c.id === g.mainCaseId)?.periods.length ?? 0;
+      quoteChange(
+        [g.mainCaseId, caseId],
+        (s) => {
+          const cur = s.quoteGroups.find((x) => x.id === groupId);
+          return cur ? moveMain(s, cur, caseId) : s;
+        },
+        `已將 ${caseLabel(caseId)} 設為${MAIN_LABEL}${n ? `，${n} 期分期已一併搬移` : ""}`,
+        { module: "案件", caseId, refId: g.id, target: QUOTE_GROUP_LABEL, action: "變更主案件", before: g.mainCaseId, after: caseId },
+      );
+    },
+    // 修改報價組：優惠後合計、報價單連結、備註（不存版本歷史，異動紀錄保留每次變更）
+    updateQuote: (groupId: string, patch: Partial<Pick<QuoteGroup, "total" | "quoteFile" | "note">>, what: string, before?: string, after?: string) => {
+      const g = state.quoteGroups.find((x) => x.id === groupId);
+      if (!g) return;
+      quoteChange(
+        [],
+        (s) => ({ ...s, quoteGroups: s.quoteGroups.map((x) => (x.id === groupId ? { ...x, ...patch } : x)) }),
+        `已更新${what}`,
+        { module: "案件", caseId: g.mainCaseId, refId: g.id, target: QUOTE_GROUP_LABEL, action: `修改${what}`, before: before || "—", after: after || "清除" },
+      );
+    },
+    // 套用到同組：把企劃書送出日或回簽日寫到指定的同組案件（只寫空白、自己可編輯的案件）
+    // date：使用者剛登記的日期（toast 按鈕晚按時，仍套用當時登記的那個日期）；只寫入按下當時仍空白的案件
+    applyGroupDate: (fromCaseId: string, key: GroupDateKey, targetIds: string[], date: string) => {
+      const cur = latest.current;
+      const g = groupOf(cur.quoteGroups, fromCaseId);
+      if (!date || !g) return;
+      const label = key === "signed" ? "回簽日" : "企劃書送出日";
+      const ids = targetIds.filter((id) => g.caseIds.includes(id) && !cur.cases.find((c) => c.id === id)?.milestones[key]);
+      if (!ids.length) {
+        toast(`同組案件的${label}都已登記，沒有需要套用的案件`, "info");
+        return;
+      }
+      setState((s) => ({ ...s, cases: s.cases.map((c) => (ids.includes(c.id) && !c.milestones[key] ? { ...c, milestones: { ...c.milestones, [key]: date } } : c)) }));
+      ids.forEach((id) => log({ module: "案件", caseId: id, target: "里程碑", action: `套用同組日期：${label}`, before: "—", after: fmtDate(date) }));
+      toast(`已將${label} ${fmtDate(date)} 套用到同組 ${ids.length} 件`, "success", {
+        label: "復原",
+        run: () => {
+          setState((s) => ({ ...s, cases: s.cases.map((c) => (ids.includes(c.id) && c.milestones[key] === date ? { ...c, milestones: { ...c.milestones, [key]: undefined } } : c)) }));
+          ids.forEach((id) => log({ module: "案件", caseId: id, target: "里程碑", action: `復原：套用同組日期：${label}`, before: fmtDate(date), after: "—" }));
+        },
+      });
+    },
+    // 非主案件自己還有分期時，建議整批移到主案件（不卡流程，可復原）
+    movePeriodsToMain: (caseId: string) => {
+      const g = groupOf(state.quoteGroups, caseId);
+      const c = state.cases.find((x) => x.id === caseId);
+      if (!g || !c || g.mainCaseId === caseId || !c.periods.length) return;
+      const n = c.periods.length;
+      quoteChange(
+        [caseId, g.mainCaseId],
+        (s) => {
+          const self = s.cases.find((x) => x.id === caseId);
+          const main = s.cases.find((x) => x.id === g.mainCaseId);
+          if (!self || !main) return s;
+          const used = new Set(main.periods.map((p) => p.id));
+          const periods = [...main.periods, ...self.periods.map((p) => (used.has(p.id) ? { ...p, id: uid("p") } : p))].map((p, i) => ({ ...p, n: i + 1 }));
+          return { ...s, cases: s.cases.map((x) => (x.id === main.id ? { ...x, periods } : x.id === caseId ? { ...x, periods: [] } : x)) };
+        },
+        `已將 ${n} 期分期移到${MAIN_LABEL} ${g.mainCaseId}`,
+        { module: "財務", caseId, refId: g.id, target: "分期請款", action: "分期移到主案件", after: `${n} 期 → ${g.mainCaseId}` },
+      );
+    },
     addCase: (c: Case, customer?: Customer) =>
       setState((s) => ({
         ...s,
@@ -396,6 +587,11 @@ function useStoreValue() {
     statusOf,
     customerOf,
     memberOf,
+    quoteOf,
+    quoteRole,
+    totalOf,
+    missingInvoice: missingInvoiceFn,
+    canEditCase,
     ...actions,
   };
 }

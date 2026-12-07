@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useStore, type Store } from "../lib/store";
 import type { Change } from "./grid";
 import type { Case, Period } from "../lib/types";
-import { TODAY, contractTotal, fmtDate, money, tax, triggerLabel, withTax, type InvoiceStatus, type PayStatus } from "../lib/utils";
+import { TODAY, fmtDate, money, tax, triggerLabel, withTax, type InvoiceStatus, type PayStatus } from "../lib/utils";
 import { Badge, Button, Field, Input, Modal, Segmented } from "./ui";
 
 export function InvoicePill({ v }: { v: InvoiceStatus }) {
@@ -47,7 +47,7 @@ export function RequestInvoiceModal({ c, p, onClose }: { c: Case; p: Period; onC
   const n = Number(amount) || 0;
   const send = () => {
     const before = { amount: p.amount, pct: p.pct };
-    const total = contractTotal(c);
+    const total = s.totalOf(c);
     const patch = { requestedAt: TODAY, requestedBy: s.me.id, requestNote: note.trim() || undefined, amount: n, pct: total ? Math.round((n / total) * 100) : p.pct };
     s.updateCase(c.id, (x) => ({ ...x, periods: x.periods.map((y) => (y.id === p.id ? { ...y, ...patch } : y)) }));
     s.log({ module: "財務", caseId: c.id, target: `第 ${p.n} 期發票`, action: "申請開立", after: `未稅 ${money(n)}${note.trim() ? `・${note.trim()}` : ""}` });

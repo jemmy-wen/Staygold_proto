@@ -4,11 +4,12 @@ import { motion } from "framer-motion";
 import { ArrowRight, CircleCheck, Plus, TrendingUp } from "lucide-react";
 import { useStore } from "../lib/store";
 import type { Case, CaseStatus } from "../lib/types";
-import { ACTIVE_STATUSES, AGING, STATUSES, STATUS_PHASE, TODAY, agingBucket, cn, contractTotal, daysUntil, fmtDate, inRange, lineOf, money, openParam, periodState, weekRange, weekday, withTax } from "../lib/utils";
+import { ACTIVE_STATUSES, AGING, STATUSES, STATUS_PHASE, TODAY, agingBucket, cn, daysUntil, fmtDate, inRange, lineOf, money, openParam, periodState, weekRange, weekday, withTax } from "../lib/utils";
 import { Button, Card, Empty, Segmented, StatGroup, ease } from "../components/ui";
 import { NotifBell, openNotif } from "../components/layout";
 import { NotifIcon, NotifKind } from "./Notifications";
 import { NewCaseModal } from "./cases/NewCaseModal";
+import { groupDate } from "../lib/quote";
 
 type Range = "week" | "month" | "year";
 type Span = readonly [string, string];
@@ -17,11 +18,12 @@ const RANGE_LABEL: Record<Range, string> = { week: "本週", month: "本月", ye
 
 const rangeOf = (r: Range): Span => (r === "week" ? weekRange() : r === "month" ? [TODAY.slice(0, 8) + "01", TODAY] : [TODAY.slice(0, 5) + "01-01", TODAY]);
 // 活動量底下標這批案件有多少已進到下一階段，依案件目前的狀態判斷，手動改狀態也算；只呈現事實，0 件不做警示
-const METRICS: { name: string; date: (c: Case) => string | undefined; next: string; reached: CaseStatus }[] = [
+// byQuote：同一份報價（報價組）算一件，組內任一筆到達下一步即算一件；點進去仍帶全部案件
+const METRICS: { name: string; date: (c: Case) => string | undefined; next: string; reached: CaseStatus; byQuote?: boolean }[] = [
   { name: "新增案件", date: (c) => c.createdAt.replace(/\//g, "-"), next: "進企劃", reached: "企劃書撰寫中" },
   { name: "拜訪", date: (c) => c.milestones.visit, next: "進企劃", reached: "企劃書撰寫中" },
-  { name: "寄出企劃書", date: (c) => c.milestones.proposalSent, next: "簽約", reached: "已簽約排課中" },
-  { name: "簽約", date: (c) => c.milestones.signed, next: "開課", reached: "輔導中" },
+  { name: "寄出企劃書", date: (c) => c.milestones.proposalSent, next: "簽約", reached: "已簽約排課中", byQuote: true },
+  { name: "簽約", date: (c) => c.milestones.signed, next: "開課", reached: "輔導中", byQuote: true },
 ];
 
 // 總覽：先看數字（手上幾件、這段期間做了多少），再看待辦、證書到期與帳務
@@ -95,10 +97,18 @@ export function Dashboard() {
           items={[
             ...METRICS.map((m) => {
             const now = cases.filter((c) => inRange(m.date(c), r));
+            const reached = (c: Case) => STATUSES.indexOf(s.statusOf(c)) >= STATUSES.indexOf(m.reached);
+            const units = new Map<string, Case[]>();
+            for (const c of now) {
+              const k = m.byQuote ? s.quoteOf(c)?.id ?? c.id : c.id;
+              units.set(k, [...(units.get(k) ?? []), c]);
+            }
+            const quoted = [...units.entries()].filter(([k]) => s.quoteGroups.some((g) => g.id === k));
             return {
               label: `${label}${m.name}`,
-              value: now.length,
-              advanced: now.filter((c) => STATUSES.indexOf(s.statusOf(c)) >= STATUSES.indexOf(m.reached)).length,
+              value: units.size,
+              advanced: [...units.values()].filter((list) => list.some(reached)).length,
+              note: units.size < now.length ? `${quoted.length} 組報價含 ${quoted.reduce((n, [, l]) => n + l.length, 0)} 項` : undefined,
               next: m.next,
               onClick: now.length ? () => s.go({ page: "cases", filter: { ids: now.map((c) => c.id), label: `${lineLabel}${label}${m.name}` } }) : undefined,
             };
@@ -134,7 +144,7 @@ export function Dashboard() {
 }
 
 // 本期活動量：不加框，靠留白與細分隔線區分；可點的項目滑過才出現底色
-function MetricStrip({ items }: { items: { label: string; hint?: string; value: number; advanced: number; next: string; onClick?: () => void }[] }) {
+function MetricStrip({ items }: { items: { label: string; hint?: string; value: number; advanced: number; next: string; note?: string; onClick?: () => void }[] }) {
   return (
     <div className="grid" style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}>
       {items.map((m, i) => (
@@ -151,6 +161,7 @@ function MetricStrip({ items }: { items: { label: string; hint?: string; value: 
           <motion.span key={m.value} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, ease }} className="mt-2 block font-num text-[28px] font-semibold leading-none tracking-tight text-ink-900 tabular-nums">
             {m.value}
           </motion.span>
+          {m.note && <span className="mt-1.5 block whitespace-nowrap text-[11.5px] text-ink-500">{m.note}</span>}
           <span className={cn("mt-2 flex items-center gap-1 whitespace-nowrap text-[12px] tabular-nums", m.advanced ? "font-medium text-brand-700" : "text-ink-600")}>
             {m.advanced > 0 && <TrendingUp className="size-3.5 shrink-0" />}
             {m.advanced} 件已{m.next}
@@ -373,7 +384,16 @@ function Finance({ cases, range }: { cases: Case[]; range: Range }) {
   const r = rangeOf(range);
   const label = RANGE_LABEL[range];
   const ar = cases.flatMap((c) => c.periods.map((p) => ({ c, p, st: periodState(p, s.settings.payDays) }))).filter((x) => x.st.pay === "待收款");
-  const signed = cases.filter((c) => inRange(c.milestones.signed, r) && contractTotal(c) > 0);
+  // 簽約金額：報價組以主案件計一次（回簽日取組的日期、金額為優惠後合計），非主案件略過
+  const signed = cases
+    .map((c) => {
+      const g = s.quoteOf(c);
+      if (g && g.mainCaseId !== c.id) return null;
+      const date = g ? groupDate(g, s.cases, "signed") : c.milestones.signed;
+      const amount = s.totalOf(c);
+      return inRange(date, r) && amount > 0 ? { c, amount } : null;
+    })
+    .filter((x): x is { c: Case; amount: number } => !!x);
   const paid = cases.flatMap((c) => c.periods).filter((p) => inRange(p.paidDate, r));
   const toFinance = s.perms.financeCenter ? () => s.go({ page: "finance", tab: "billing" }) : undefined;
 
@@ -390,7 +410,7 @@ function Finance({ cases, range }: { cases: Case[]; range: Range }) {
       <div className="space-y-5">
         <StatGroup
           items={[
-            { label: `${label}簽約金額`, value: money(signed.reduce((n, c) => n + withTax(contractTotal(c)), 0)), sub: <>{signed.length} 件</> },
+            { label: `${label}簽約金額`, value: money(signed.reduce((n, x) => n + withTax(x.amount), 0)), sub: <>{signed.length} 件</> },
             { label: `${label}已收款`, value: money(paid.reduce((n, p) => n + withTax(p.amount), 0)), sub: <>{paid.length} 筆</> },
             { label: "未收金額", value: money(ar.reduce((n, x) => n + withTax(x.p.amount), 0)), sub: <>{ar.length} 筆</>, onClick: toFinance },
           ]}

@@ -1,24 +1,39 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowRight, CalendarCheck, ChevronDown, CopyPlus, Mail, X } from "lucide-react";
+import { ArrowRight, CalendarCheck, ChevronDown, CopyPlus, Layers, Mail, X } from "lucide-react";
 import { useStore } from "../../lib/store";
 import { createRenewal } from "../../lib/caseOps";
 import { milestoneCandidates } from "../../lib/rules";
 import type { Case, CaseStatus } from "../../lib/types";
 import { STATUSES, STATUS_PHASE, TODAY, cn, daysSince, daysUntil, fmtDate, fmtShort, statusSuggestion } from "../../lib/utils";
 import { RECIPIENT_LABEL } from "../../lib/rules";
+import { dateCandidate } from "../../lib/quote";
 import { Button, Field, Input, Modal, OptionList, Popover, StatusIcon, ease, statusStroke } from "../../components/ui";
 
 type MKey = "visit" | "proposalSent" | "signed" | "courseStart" | "certified" | "certExpiry";
 const LABEL: Record<MKey, string> = { visit: "拜訪日", proposalSent: "企劃書送出日", signed: "回簽日", courseStart: "開課日", certified: "取證日", certExpiry: "證書到期日" };
 
+type Source = "calendar" | "group";
+
 function useMilestone(c: Case) {
   const s = useStore();
   return {
-    set: (k: MKey, v: string | undefined, fromCalendar = false) => {
+    set: (k: MKey, v: string | undefined, from?: Source | boolean) => {
+      const src: Source | undefined = from === true ? "calendar" : from || undefined;
       const before = c.milestones[k];
       s.updateCase(c.id, (x) => ({ ...x, milestones: { ...x.milestones, [k]: v || undefined } }));
-      s.log({ module: "案件", caseId: c.id, target: "里程碑", action: `${fromCalendar ? "採用行事曆日期：" : v ? "登記" : "清除"}${LABEL[k]}`, before: fmtDate(before), after: fmtDate(v) });
+      s.log({ module: "案件", caseId: c.id, target: "里程碑", action: `${src === "calendar" ? "採用行事曆日期：" : src === "group" ? "採用同組日期：" : v ? "登記" : "清除"}${LABEL[k]}`, before: fmtDate(before), after: fmtDate(v) });
+      // 報價組：登記企劃書送出或回簽後，提示可套用到同組（按了才寫入）；只寫自己可編輯、該欄空白的案件
+      const g = s.quoteOf(c);
+      if (!v || src === "group" || !g || (k !== "proposalSent" && k !== "signed")) return;
+      const empty = g.caseIds.filter((id) => id !== c.id && !s.cases.find((x) => x.id === id)?.milestones[k]);
+      const mine = empty.filter((id) => s.canEditCase(id));
+      if (!mine.length) return;
+      const rest = empty.length - mine.length;
+      s.toast(`已登記${LABEL[k]} ${fmtDate(v)}${rest ? `；另 ${rest} 件由其成員自行採用` : ""}`, "success", {
+        label: `套用到同組 ${mine.length} 件`,
+        run: () => s.applyGroupDate(c.id, k, mine, v),
+      });
     },
     addAudit: (v: string, fromCalendar = false) => {
       s.updateCase(c.id, (x) => ({ ...x, milestones: { ...x.milestones, audits: [...x.milestones.audits, v].sort() } }));
@@ -32,7 +47,7 @@ function useMilestone(c: Case) {
 }
 
 // 日期欄位：點擊展開日期選擇；Calendar 有對應事件時提供一鍵採用（PRD 3.6）
-function DateChip({ value, label, can, candidate, onSave, onClear }: { value?: string; label: string; can: boolean; candidate?: { date: string; title: string }; onSave: (v: string, cal: boolean) => void; onClear?: () => void }) {
+function DateChip({ value, label, can, candidate, onSave, onClear }: { value?: string; label: string; can: boolean; candidate?: { date: string; title: string; source: Source }; onSave: (v: string, src?: Source) => void; onClear?: () => void }) {
   const [draft, setDraft] = useState(value ?? TODAY);
   if (!can) return <span className={cn("text-[12px] tabular-nums", value ? "text-ink-800" : "text-ink-300")}>{value ? fmtShort(value) : "—"}</span>;
   return (
@@ -51,7 +66,7 @@ function DateChip({ value, label, can, candidate, onSave, onClear }: { value?: s
             !value && candidate && "text-brand-700",
           )}
         >
-          {value ? fmtShort(value) : candidate ? `行事曆 ${fmtShort(candidate.date)}` : "＋ 登記"}
+          {value ? fmtShort(value) : candidate ? `${candidate.source === "group" ? "同組" : "行事曆"} ${fmtShort(candidate.date)}` : "＋ 登記"}
         </button>
       )}
     >
@@ -61,12 +76,12 @@ function DateChip({ value, label, can, candidate, onSave, onClear }: { value?: s
           {candidate && !value && (
             <button
               onClick={() => {
-                onSave(candidate.date, true);
+                onSave(candidate.date, candidate.source);
                 close();
               }}
               className="flex w-full items-center gap-2 rounded-lg bg-brand-50 px-2.5 py-2 text-left text-[12px] text-brand-800 transition-colors hover:bg-brand-100"
             >
-              <CalendarCheck className="size-3.5 shrink-0" />
+              {candidate.source === "group" ? <Layers className="size-3.5 shrink-0" /> : <CalendarCheck className="size-3.5 shrink-0" />}
               <span className="min-w-0 flex-1 truncate">
                 {fmtDate(candidate.date)} {candidate.title}
               </span>
@@ -92,7 +107,7 @@ function DateChip({ value, label, can, candidate, onSave, onClear }: { value?: s
               variant="dark"
               disabled={!draft}
               onClick={() => {
-                onSave(draft, false);
+                onSave(draft);
                 close();
               }}
             >
@@ -134,20 +149,29 @@ export function ProgressPanel({ c, goReview }: { c: Case; goReview: () => void }
     }
   };
   const phases = [...new Set(STATUSES.map((x) => STATUS_PHASE[x]))];
+  // 報價組的非主案件：審核在主案件進行，日期取主案件的審核紀錄
+  const qgr = s.quoteOf(c);
+  const reviewLog = (qgr && qgr.mainCaseId !== c.id ? s.cases.find((x) => x.id === qgr.mainCaseId)?.reviewLog : undefined) ?? c.reviewLog;
   const reviewDate = (action: string) => {
-    const r = [...c.reviewLog].reverse().find((x) => x.action === action);
+    const r = [...reviewLog].reverse().find((x) => x.action === action);
     return r ? r.time.slice(5, 10).replace("/", "/") : undefined;
   };
-  const chip = (k: MKey, candidate?: { date: string; event: { title: string } }) => (
-    <DateChip value={m[k]} label={LABEL[k]} can={can} candidate={candidate && { date: candidate.date, title: candidate.event.title }} onSave={(v, cal) => ms.set(k, v, cal)} onClear={() => ms.set(k, undefined)} />
+  const qg = s.quoteOf(c);
+  // 候選日期：Calendar 事件，或同組已登記的企劃書送出、回簽日（只當建議，按「採用」才寫入）
+  const groupCand = (k: "proposalSent" | "signed") => {
+    const d = dateCandidate(c, qg, s.cases, k);
+    return d && { date: d.date, title: `同組 ${d.fromCaseId} 已登記`, source: "group" as const };
+  };
+  const chip = (k: MKey, candidate?: { date: string; event: { title: string } }, group?: { date: string; title: string; source: Source }) => (
+    <DateChip value={m[k]} label={LABEL[k]} can={can} candidate={group ?? (candidate && { date: candidate.date, title: candidate.event.title, source: "calendar" })} onSave={(v, src) => ms.set(k, v, src)} onClear={() => ms.set(k, undefined)} />
   );
   const cells: React.ReactNode[] = [
     chip("visit", cand.visit),
     <span className="text-[12px] text-ink-400">{c.review === "drafting" ? "撰寫中" : c.review === "none" ? "—" : "完成"}</span>,
     <span className="text-[12px] tabular-nums text-ink-500">{reviewDate("內容核可") ?? "—"}</span>,
     <span className="text-[12px] tabular-nums text-ink-500">{reviewDate("核價核可") ?? "—"}</span>,
-    chip("proposalSent"),
-    chip("signed"),
+    chip("proposalSent", undefined, groupCand("proposalSent")),
+    chip("signed", undefined, groupCand("signed")),
     chip("courseStart", cand.courseStart),
     <div className="flex flex-wrap items-center gap-0.5">
       {m.audits.map((a) => (
@@ -161,7 +185,7 @@ export function ProgressPanel({ c, goReview }: { c: Case; goReview: () => void }
         </span>
       ))}
       {m.audits.length < 4 && (
-        <DateChip label="稽核日（最多 4 次）" can={can} candidate={cand.audit && { date: cand.audit.date, title: cand.audit.event.title }} onSave={(v, cal) => ms.addAudit(v, cal)} />
+        <DateChip label="稽核日（最多 4 次）" can={can} candidate={cand.audit && { date: cand.audit.date, title: cand.audit.event.title, source: "calendar" }} onSave={(v, src) => ms.addAudit(v, src === "calendar")} />
       )}
     </div>,
     chip("certified"),

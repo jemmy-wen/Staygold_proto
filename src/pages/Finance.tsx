@@ -3,7 +3,8 @@ import { motion } from "framer-motion";
 import { CheckCircle2, CircleAlert, Download, FileSpreadsheet, Plus, Receipt, Users } from "lucide-react";
 import { useStore } from "../lib/store";
 import type { Case, Payable, Period } from "../lib/types";
-import { TODAY, openParam, agingBucket, dueDateOf, cn, contractTotal, fmtDate, missingInvoice, money, periodState, triggerLabel, uid, withTax } from "../lib/utils";
+import { TODAY, openParam, agingBucket, dueDateOf, cn, fmtDate, money, periodState, triggerLabel, uid, withTax } from "../lib/utils";
+import { MAIN_LABEL, QUOTE_GROUP_LABEL, membersOf } from "../lib/quote";
 import { Avatar, Badge, Button, Checkbox, Empty, Field, Input, Modal, PageHeader, SearchInput, Segmented, Select, StatGroup, StatusPill, Tabs, ease, td, th } from "../components/ui";
 import { InvoiceModal, InvoicePill, PayPill, RequestCell, savePeriodChanges } from "../components/finance";
 import { GridCell, useGridDraft, type Change, type Grid } from "../components/grid";
@@ -89,7 +90,8 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
   const s = useStore();
   const [inv, setInv] = useState<Row | null>(null);
   // 進入輔導中以後仍未申請任何一期的案件：系統不代為申請，由財務判斷是否直接新增發票
-  const missing = s.cases.filter((c) => missingInvoice(c, s.statusOf(c)));
+  // 報價組只列主案件（同組最後面的狀態到輔導中才算），非主案件不列
+  const missing = s.cases.filter((c) => s.missingInvoice(c));
   const groups = [
     { title: "待開立", list: [...rows].sort((a, b) => (a.p.requestedAt ?? "").localeCompare(b.p.requestedAt ?? "")) },
   ];
@@ -114,6 +116,7 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
                       <p className="text-[13.5px] font-medium text-ink-900">
                         {cu.short}
                         {r.c.site ? ` ${r.c.site}` : ""} {r.c.item}・第 {r.p.n} 期（{r.p.pct}%）
+                        <QuoteNote c={r.c} />
                       </p>
                       <p className="mt-0.5 text-[12px] text-ink-500">
                         <button onClick={() => s.go({ page: "case", id: r.c.id, tab: "finance" })} className="font-mono hover:text-ink-800 hover:underline">
@@ -159,6 +162,7 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
                     <p className="text-[13px] text-ink-900">
                       {cu.short}
                       {c.site ? ` ${c.site}` : ""} {c.item}
+                      <QuoteNote c={c} />
                     </p>
                     <p className="mt-0.5 text-[12px] text-ink-500">
                       <button onClick={() => s.go({ page: "case", id: c.id, tab: "finance" })} className="font-mono hover:text-ink-800 hover:underline">
@@ -182,6 +186,14 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
       {inv && <InvoiceModal c={inv.c} p={inv.p} onClose={() => setInv(null)} />}
     </div>
   );
+}
+
+// 主案件加註同一份報價的件數
+function QuoteNote({ c }: { c: Case }) {
+  const s = useStore();
+  const g = s.quoteOf(c);
+  if (!g || g.mainCaseId !== c.id) return null;
+  return <span className="ml-2 text-[11.5px] font-normal text-ink-400">{QUOTE_GROUP_LABEL} {g.caseIds.length} 件</span>;
 }
 
 function BillingTable({ rows, grid }: { rows: Row[]; grid: Grid }) {
@@ -261,6 +273,7 @@ function BillingTable({ rows, grid }: { rows: Row[]; grid: Grid }) {
                         {r.c.site ? ` ${r.c.site}` : ""}
                       </span>
                       <span className="ml-2 font-mono text-[11.5px] text-ink-400">{r.c.id}</span>
+                      <QuoteNote c={r.c} />
                     </button>
                   </td>
                   <td className={plain}>
@@ -524,21 +537,31 @@ function NewInvoiceModal({ caseId: initial, request, onClose }: { caseId?: strin
   const s = useStore();
   const can = s.perms.financeRecord;
   const firstOpen = (id?: string) => s.cases.find((x) => x.id === id)?.periods.find((p) => !p.invoiceNo);
-  const [caseId, setCaseId] = useState(initial ?? "");
-  const [periodId, setPeriodId] = useState(firstOpen(initial)?.id ?? "new");
-  const [amount, setAmount] = useState(String(firstOpen(initial)?.amount ?? ""));
+  // 報價組的非主案件：改選主案件（分期與發票登記在主案件），並顯示一行說明
+  const mainOf = (id?: string) => {
+    const g = id ? s.quoteGroups.find((x) => x.caseIds.includes(id)) : undefined;
+    return g && g.mainCaseId !== id ? g.mainCaseId : id;
+  };
+  const start = mainOf(initial);
+  const [caseId, setCaseId] = useState(start ?? "");
+  const [redirected, setRedirected] = useState(start !== initial ? initial : undefined);
+  const [periodId, setPeriodId] = useState(firstOpen(start)?.id ?? "new");
+  const [amount, setAmount] = useState(String(firstOpen(start)?.amount ?? ""));
   const [no, setNo] = useState("");
   const [date, setDate] = useState(TODAY);
   const [kind, setKind] = useState<"電子發票" | "紙本">("電子發票");
   const c = s.cases.find((x) => x.id === caseId);
   const target = c?.periods.find((p) => p.id === periodId);
-  const total = c ? contractTotal(c) : 0;
+  const total = c ? s.totalOf(c) : 0;
+  const outOfScope = !!c && !s.visibleCases.some((x) => x.id === c.id);
   const n = Number(amount) || 0;
   const pct = total ? Math.round((n / total) * 100) : (target?.pct ?? 0);
   const planned = c ? c.periods.reduce((acc, p) => acc + p.amount, 0) : 0;
   const cu = c && s.customerOf(c);
   const number = no.trim();
-  const pickCase = (id: string) => {
+  const pickCase = (picked: string) => {
+    const id = mainOf(picked) ?? picked;
+    setRedirected(id !== picked ? picked : undefined);
     const first = firstOpen(id);
     setCaseId(id);
     setPeriodId(first?.id ?? "new");
@@ -587,7 +610,7 @@ function NewInvoiceModal({ caseId: initial, request, onClose }: { caseId?: strin
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button variant="dark" disabled={!c || n <= 0} onClick={save}>
+          <Button variant="dark" disabled={!c || n <= 0 || outOfScope} onClick={save}>
             {request ? "送出申請" : number ? "新增請款" : "存為待開立"}
           </Button>
         </>
@@ -595,8 +618,22 @@ function NewInvoiceModal({ caseId: initial, request, onClose }: { caseId?: strin
     >
       <div className="space-y-4">
         <Field label="案件" required>
-          <Select value={caseId} onChange={pickCase} placeholder="搜尋案件編號或客戶" options={s.visibleCases.map((x) => ({ value: x.id, label: x.id, hint: s.customerOf(x).short }))} />
+          <Select
+            value={outOfScope ? "" : caseId}
+            onChange={pickCase}
+            placeholder={outOfScope ? caseId : "搜尋案件編號或客戶"}
+            options={s.visibleCases.map((x) => {
+              const g = s.quoteOf(x);
+              return { value: x.id, label: x.id, hint: `${s.customerOf(x).short}${g ? (g.mainCaseId === x.id ? `・${MAIN_LABEL}` : `・${QUOTE_GROUP_LABEL}`) : ""}` };
+            })}
+          />
         </Field>
+        {redirected && (
+          <p className="-mt-2 text-[12.5px] text-ink-600">
+            {redirected} 屬於{QUOTE_GROUP_LABEL}，帳務由{MAIN_LABEL} {caseId} 處理，已改選{MAIN_LABEL}。
+            {outOfScope && <span className="text-amber-700"> {MAIN_LABEL}不在你的檢視範圍內，請由{MAIN_LABEL}負責人或財務送出。</span>}
+          </p>
+        )}
         {c && (
           <div className="rounded-xl border border-ink-200 bg-ink-25 px-4 py-3 text-[12.5px]">
             <div className="flex items-center justify-between">
@@ -669,6 +706,8 @@ function ExportModal({ onClose }: { onClose: () => void }) {
   const sel = picked ?? new Set(base.map((c) => c.id));
   const list = base.filter((c) => sel.has(c.id));
   const N = Math.max(1, ...list.map((c) => c.periods.length));
+  // 同一份報價以主案件輸出一列：驗證項目與輔導顧問合併、總費用為優惠後合計（格式待恆永確認）
+  const hasQuote = base.some((c) => s.quoteRole(c) === "main");
   const head = [
     "簡稱", "編號", "公司名稱", "統一編號", "姓名", "電話", "地址", "信箱", "輔導顧問", "驗證項目", "類別", "發票上的備註（輔導內容）", "品名", "總費用（未稅）",
     ...Array.from({ length: N }, (_, i) => [`第${i + 1}期費用`, `第${i + 1}期開立日期`, `第${i + 1}期發票號碼`, `第${i + 1}期付款日期`]).flat(),
@@ -677,6 +716,8 @@ function ExportModal({ onClose }: { onClose: () => void }) {
   ];
   const rowOf = (c: Case) => {
     const cu = s.customerOf(c);
+    const g = s.quoteOf(c);
+    const qm = g && g.mainCaseId === c.id ? membersOf(g, s.cases) : undefined;
     const st = c.periods.map((p) => periodState(p, s.settings.payDays));
     const kind = [...c.periods].reverse().find((p) => p.invoiceKind)?.invoiceKind ?? "電子發票";
     const pending = st.some((x) => x.invoice === "待開立");
@@ -689,13 +730,15 @@ function ExportModal({ onClose }: { onClose: () => void }) {
     ];
     return [
       cu.short, cu.code, cu.name, cu.taxId, cu.contact.name, cu.contact.phone, cu.invoiceAddress || cu.address, cu.contact.email,
-      s.memberOf(c.owner)?.name ?? "", c.item, c.category, c.invoiceNote, c.invoiceItem, String(contractTotal(c)),
+      qm ? [...new Set(qm.map((x) => s.memberOf(x.owner)?.name ?? ""))].join("、") : s.memberOf(c.owner)?.name ?? "",
+      qm ? qm.map((x) => x.item).join("＋") : c.item,
+      c.category, c.invoiceNote, c.invoiceItem, String(s.totalOf(c)),
       ...Array.from({ length: N }, (_, i) => {
         const p = c.periods[i];
         return p ? [String(p.amount), fmtDate(p.invoiceDate).replace("—", ""), p.invoiceNo ?? "", fmtDate(p.paidDate).replace("—", "")] : ["", "", "", ""];
       }).flat(),
       ...checks.map((b) => (b ? "✓" : "")),
-      "",
+      qm && g ? `合併 ${qm.length} 項報價優惠${g.note ? `・${g.note}` : ""}` : "",
     ];
   };
   const download = () => {
@@ -744,6 +787,7 @@ function ExportModal({ onClose }: { onClose: () => void }) {
           已選 {list.length}/{base.length} 筆
         </span>
       </div>
+      {hasQuote && <p className="mb-3 text-[12.5px] text-ink-500">同一份報價以{MAIN_LABEL}輸出一列（格式待恆永確認）</p>}
       <div className="max-h-[52vh] overflow-auto rounded-xl border border-ink-200">
         <table className="border-separate border-spacing-0 text-[12px]">
           <thead className="sticky top-0 z-10">

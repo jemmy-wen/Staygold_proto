@@ -1,23 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Filter, GanttChart, Kanban, List, Plus, Rows3, Search, X } from "lucide-react";
+import { ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Filter, GanttChart, Kanban, List, Plus, Rows3, Search, X } from "lucide-react";
 import { useStore, type CaseFilter } from "../../lib/store";
-import type { Case, CaseFilters, CaseGroup, CaseLayout, CaseStatus, DateCond, DateField, SavedView } from "../../lib/types";
-import { STAGE_DEFAULT, STAGE_SWATCHES, STATUSES, STATUS_PHASE, TODAY, addDays, cn, contractTotal, fmtDate, lineOf, money, openParam, stageTint, toDate, uid } from "../../lib/utils";
+import type { Case, CaseFilters, CaseGroup, CaseLayout, CaseStatus, DateCond, DateField, QuoteGroup, SavedView } from "../../lib/types";
+import { STAGE_DEFAULT, STAGE_SWATCHES, STATUSES, STATUS_PHASE, TODAY, addDays, cn, fmtDate, lineOf, money, openParam, stageTint, toDate, uid } from "../../lib/utils";
+import { MAIN_LABEL, MERGED_LABEL, QUOTE_GROUP_LABEL, membersOf } from "../../lib/quote";
 import { Avatar, Button, Empty, Input, MenuItem, OptionList, Popover, SearchInput, Segmented, Select, StatusIcon, StatusPill, ease, inputCls } from "../../components/ui";
 import { NewCaseModal } from "./NewCaseModal";
 import { ActivityButton } from "../../components/Activity";
 import { FilterChips, FilterMenu, Toolbar, type Facet, type FacetValue } from "../../components/filters";
 import { useStatusChange } from "../../components/StatusChange";
 
-const EMPTY: CaseFilters = { status: [], item: [], line: [], member: [], industry: [], region: [], verifier: [], year: [] };
-const FILTER_LABEL: Record<keyof CaseFilters, string> = { status: "案件狀態", item: "驗證項目", line: "類別", member: "負責人／協作者", industry: "產業別", region: "地區", verifier: "驗證單位", year: "稽核年度" };
+const EMPTY: CaseFilters = { status: [], item: [], line: [], member: [], industry: [], region: [], verifier: [], year: [], quote: [] };
+const FILTER_LABEL: Record<keyof CaseFilters, string> = { status: "案件狀態", item: "驗證項目", line: "類別", member: "負責人／協作者", industry: "產業別", region: "地區", verifier: "驗證單位", year: "稽核年度", quote: QUOTE_GROUP_LABEL };
+// 報價組篩選：屬於報價組、主案件、不屬於報價組
+const QUOTE_FILTER = [
+  { value: "in", label: `屬於${QUOTE_GROUP_LABEL}` },
+  { value: "main", label: MAIN_LABEL },
+  { value: "none", label: `不屬於${QUOTE_GROUP_LABEL}` },
+];
 const GROUPS: { value: CaseGroup; label: string }[] = [
   { value: "status", label: "案件狀態" },
   { value: "phase", label: "流程階段" },
   { value: "item", label: "驗證項目" },
   { value: "line", label: "ISCC／ISCC 以外" },
   { value: "owner", label: "負責人" },
+  { value: "quote", label: QUOTE_GROUP_LABEL },
   { value: "none", label: "不分組" },
 ];
 const LAYOUTS: { value: CaseLayout; label: string; icon: React.ReactNode }[] = [
@@ -61,19 +69,19 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
   const views: View[] = [...builtin, ...s.views.filter((v) => v.owner === s.me.id)];
   const [viewId, setViewId] = useState(filter?.view ?? (filter?.status || filter?.ids ? "" : "all"));
   const base = views.find((v) => v.id === viewId) ?? builtin[0];
-  const [filters, setFilters] = useState<CaseFilters>(filter?.status ? { ...EMPTY, status: filter.status } : base.filters);
+  const [filters, setFilters] = useState<CaseFilters>(filter?.status ? { ...EMPTY, status: filter.status } : { ...EMPTY, ...base.filters });
   const [group, setGroup] = useState<CaseGroup>(filter?.group ?? base.group);
   const [layout, setLayout] = useState<CaseLayout>(filter?.layout ?? base.layout);
   const [dates, setDates] = useState<DateCond[]>(base.dates ?? []);
   const [preset, setPreset] = useState(filter?.ids ? { ids: filter.ids, label: filter.label ?? "" } : null);
   const [q, setQ] = useState("");
-  const [creating, setCreating] = useState(openParam("newCase") || openParam("copyCase"));
+  const [creating, setCreating] = useState(openParam("newCase") || openParam("copyCase") || openParam("newCaseQuote"));
   const dirty = !!preset || !viewId || JSON.stringify(filters) !== JSON.stringify(base.filters) || JSON.stringify(dates) !== JSON.stringify(base.dates ?? []) || group !== base.group || layout !== base.layout;
 
   const applyView = (v: View) => {
     setPreset(null);
     setViewId(v.id);
-    setFilters(v.filters);
+    setFilters({ ...EMPTY, ...v.filters });
     setDates(v.dates ?? []);
     setGroup(v.group);
     setLayout(v.layout);
@@ -95,6 +103,7 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
       if (f.region.length && !f.region.includes(cu.region)) return false;
       if (f.verifier.length && !f.verifier.includes(c.verifier)) return false;
       if (f.year.length && !f.year.includes(c.year)) return false;
+      if (f.quote.length && !f.quote.some((x) => caseValues(c, "quote", s).includes(x))) return false;
       if (k && ![c.id, cu.short, cu.name, c.item, c.verifier].some((x) => x.toLowerCase().includes(k))) return false;
       return true;
     });
@@ -112,6 +121,7 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
       region: opt(uniq(all.map((c) => s.customerOf(c).region))),
       verifier: opt(uniq(all.map((c) => c.verifier))),
       year: opt(uniq(all.map((c) => c.year)).sort().reverse()),
+      quote: QUOTE_FILTER,
     } as Record<keyof CaseFilters, { value: string; label: string }[]>;
   }, [all, s]);
   const facets: Facet[] = (Object.keys(FILTER_LABEL) as (keyof CaseFilters)[]).map((k) => ({
@@ -194,7 +204,7 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
                   )}
                 >
                   {(close) =>
-                    GROUPS.filter((g) => layout !== "board" || g.value !== "none").map((g) => (
+                    GROUPS.filter((g) => layout !== "board" || (g.value !== "none" && g.value !== "quote")).map((g) => (
                       <MenuItem key={g.value} active={group === g.value} onClick={() => (setGroup(g.value), close())}>
                         {g.label}
                       </MenuItem>
@@ -204,7 +214,11 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
               )}
               <Segmented
                 value={layout}
-                onChange={setLayout}
+                onChange={(v) => {
+                  // 看板只依狀態類欄位分組，不提供報價組與不分組
+                  if (v === "board" && (group === "quote" || group === "none")) setGroup("status");
+                  setLayout(v);
+                }}
                 items={LAYOUTS.map((l) => ({ value: l.value, label: <span className="flex items-center gap-1.5">{l.icon}{l.label}</span> }))}
               />
             </>
@@ -235,20 +249,36 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
           <CalendarView cases={list} />
         )}
       </div>
-      <NewCaseModal open={creating} onClose={() => setCreating(false)} preset={openParam("copyCase") ? { mode: "copy", copyFrom: "LISHENG-大社廠-ISO14001-2025-01" } : undefined} />
+      <NewCaseModal open={creating} onClose={() => setCreating(false)} preset={openParam("copyCase") ? { mode: "copy", copyFrom: "LISHENG-大社廠-ISO14001-2025-01" } : openParam("newCaseQuote") ? { quoteWith: "CHENGYING-ISO14064-2026-01" } : undefined} />
     </div>
   );
 }
 
 const caseValues = (c: Case, k: keyof CaseFilters, s: ReturnType<typeof useStore>): string[] => {
   const cu = s.customerOf(c);
-  return { status: [s.statusOf(c)], item: [c.item], line: [lineOf(c.item)], member: [c.owner, ...c.coOwners], industry: [cu.industry], region: [cu.region], verifier: [c.verifier], year: [c.year] }[k];
+  const role = s.quoteRole(c);
+  const quote = role === "main" ? ["in", "main"] : role ? ["in"] : ["none"];
+  return { status: [s.statusOf(c)], item: [c.item], line: [lineOf(c.item)], member: [c.owner, ...c.coOwners], industry: [cu.industry], region: [cu.region], verifier: [c.verifier], year: [c.year], quote }[k];
 };
 
-type Group = { key: string; label: string; status?: CaseStatus; stage?: string; cases: Case[] };
+type Group = { key: string; label: string; status?: CaseStatus; stage?: string; cases: Case[]; quote?: QuoteGroup };
 // 看板依狀態分組時保留空欄，全部狀態都顯示
 function groupCases(list: Case[], group: CaseGroup, s: ReturnType<typeof useStore>, keepEmpty = false): Group[] {
   if (group === "none") return [{ key: "all", label: "全部", cases: list }];
+  // 報價組：每個組一個分組，主案件排第一；最後一組為不屬於報價組的案件
+  if (group === "quote") {
+    const ids = new Set(list.map((c) => c.id));
+    const out: Group[] = s.quoteGroups
+      .map((g) => {
+        const own = membersOf(g, list).filter((c) => ids.has(c.id));
+        const main = s.cases.find((c) => c.id === g.mainCaseId);
+        return { key: g.id, label: `${main ? s.customerOf(main).short : QUOTE_GROUP_LABEL}・${g.caseIds.length} 件`, cases: own, quote: g };
+      })
+      .filter((g) => g.cases.length);
+    const rest = list.filter((c) => !s.quoteOf(c));
+    if (rest.length) out.push({ key: "no-quote", label: `不屬於${QUOTE_GROUP_LABEL}`, cases: rest });
+    return out;
+  }
   if (group === "status") return STATUSES.map((st) => ({ key: st, label: st, status: st, stage: STATUS_PHASE[st], cases: list.filter((c) => s.statusOf(c) === st) })).filter((g) => keepEmpty || g.cases.length);
   if (group === "phase") {
     const phases = [...new Set(STATUSES.map((x) => STATUS_PHASE[x]))];
@@ -352,8 +382,23 @@ function GroupHeader({ g, open, onToggle }: { g: Group; open: boolean; onToggle:
         <ChevronRight className={cn("size-3.5 shrink-0 text-ink-600 transition-transform duration-200", open && "rotate-90")} />
         {g.status && <StatusIcon status={g.status} />}
         <span className="truncate text-[13px] font-semibold text-ink-900">{g.label}</span>
-        <span className="rounded-md bg-white px-1.5 text-[11.5px] tabular-nums text-ink-600 ring-1 ring-ink-900/10">{g.cases.length}</span>
+        {!g.quote && <span className="rounded-md bg-white px-1.5 text-[11.5px] tabular-nums text-ink-600 ring-1 ring-ink-900/10">{g.cases.length}</span>}
       </button>
+      {g.quote && (
+        <span className="flex shrink-0 items-center gap-3 text-[12px] text-ink-500">
+          {s.perms.financeAmounts && (
+            <span>
+              組合計 <span className="font-medium tabular-nums text-ink-800">{money(g.quote.total)}</span>
+            </span>
+          )}
+          {g.quote.quoteFile && (
+            <a href={g.quote.quoteFile.url} target="_blank" rel="noreferrer" className="flex items-center gap-0.5 text-ink-600 hover:text-ink-900 hover:underline">
+              報價單
+              <ArrowUpRight className="size-3" />
+            </a>
+          )}
+        </span>
+      )}
       {stage && color && <StageColorPicker stage={stage} color={color} />}
     </div>
   );
@@ -465,7 +510,10 @@ function ListView({ groups }: { groups: Group[] }) {
                           </span>
                           <span className="block truncate font-mono text-[11.5px] text-ink-400">{c.id}</span>
                         </span>
-                        <span className="truncate text-ink-700">{c.item}</span>
+                        <span className="min-w-0 text-ink-700">
+                          <span className="block truncate">{c.item}</span>
+                          {s.quoteRole(c) === "main" && <span className="block text-[11.5px] text-ink-400">{MAIN_LABEL}</span>}
+                        </span>
                         <span onClick={(e) => e.stopPropagation()}>
                           <StatusSelect c={c} onPick={(st) => change.request(c.id, st)} />
                         </span>
@@ -475,7 +523,7 @@ function ListView({ groups }: { groups: Group[] }) {
                         </span>
                         <span className="truncate text-ink-600">{c.verifier || "—"}</span>
                         <span className="tabular-nums text-ink-600">{fmtDate(c.milestones.signed)}</span>
-                        {fin && <span className="text-right tabular-nums text-ink-800">{contractTotal(c) ? money(contractTotal(c)) : "—"}</span>}
+                        {fin && <AmountCell c={c} />}
                       </motion.div>
                     );
                   })}
@@ -487,6 +535,20 @@ function ListView({ groups }: { groups: Group[] }) {
       })}
       {change.modal}
     </div>
+  );
+}
+
+// 合約金額欄：主案件顯示報價組合計，非主案件併入主案件
+function AmountCell({ c }: { c: Case }) {
+  const s = useStore();
+  const g = s.quoteOf(c);
+  if (g && g.mainCaseId !== c.id) return <span className="text-right text-[12px] text-ink-400">{MERGED_LABEL}</span>;
+  const total = s.totalOf(c);
+  return (
+    <span className="text-right tabular-nums text-ink-800">
+      {total ? money(total) : "—"}
+      {g && <span className="block text-[11px] font-normal text-ink-400">組合計</span>}
+    </span>
   );
 }
 
@@ -567,7 +629,15 @@ function BoardView({ groups }: { groups: Group[] }) {
                       {s.customerOf(c).short}
                       {c.site ? ` ${c.site}` : ""}
                     </p>
-                    <p className="mt-0.5 truncate text-[12px] text-ink-500">{c.item}</p>
+                    <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] text-ink-500">
+                      <span className="truncate">{c.item}</span>
+                      {s.quoteOf(c) && (
+                        <span className="flex shrink-0 items-center gap-1 text-[11px] text-ink-400">
+                          <span className="size-1.5 rounded-full bg-ink-300" />
+                          {QUOTE_GROUP_LABEL}
+                        </span>
+                      )}
+                    </p>
                     <div className="mt-2.5 flex items-center justify-between">
                       {!g.status ? <StatusPill status={s.statusOf(c)} /> : <span className="truncate font-mono text-[11px] text-ink-400">{c.id}</span>}
                       <Members c={c} />

@@ -481,7 +481,7 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={cn(inputCls, props.className)} />;
 }
 
-export type Opt = string | { value: string; label: string; hint?: string };
+export type Opt = string | { value: string; label: string; hint?: string; disabled?: boolean };
 const toOpt = (o: Opt) => (typeof o === "string" ? { value: o, label: o } : o);
 
 // 下拉選單：選項超過 6 個時出現搜尋框，可用 ↑↓ 與 Enter 選擇
@@ -547,7 +547,7 @@ export function OptionList({
   placeholder = "搜尋",
   height = 260,
 }: {
-  options: { value: string; label: string; hint?: string }[];
+  options: { value: string; label: string; hint?: string; disabled?: boolean }[];
   selected: string[];
   onPick: (v: string) => void;
   multi?: boolean;
@@ -568,7 +568,7 @@ export function OptionList({
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") (e.preventDefault(), setHi((h) => Math.min(list.length - 1, h + 1)));
     if (e.key === "ArrowUp") (e.preventDefault(), setHi((h) => Math.max(0, h - 1)));
-    if (e.key === "Enter" && list[hi]) (e.preventDefault(), onPick(list[hi].value));
+    if (e.key === "Enter" && list[hi] && !list[hi].disabled) (e.preventDefault(), onPick(list[hi].value));
   };
   return (
     <div onKeyDown={onKey}>
@@ -588,8 +588,9 @@ export function OptionList({
               type="button"
               data-i={i}
               onMouseEnter={() => setHi(i)}
-              onClick={() => onPick(o.value)}
-              className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors duration-75", i === hi ? "bg-ink-50" : "", on && !multi && "font-medium text-brand-800", !o.value && "text-ink-500")}
+              disabled={o.disabled}
+              onClick={() => !o.disabled && onPick(o.value)}
+              className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors duration-75", i === hi && !o.disabled ? "bg-ink-50" : "", on && !multi && "font-medium text-brand-800", !o.value && "text-ink-500", o.disabled && "cursor-not-allowed text-ink-300")}
             >
               {multi && (
                 <span className={cn("grid size-4 shrink-0 place-items-center rounded-[5px] border", on ? "border-brand-500 bg-brand-500 text-white" : "border-ink-300 bg-white")}>{on && <Check className="size-3" strokeWidth={3} />}</span>

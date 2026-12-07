@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { CircleAlert, Pencil, Plus, Receipt, Trash2 } from "lucide-react";
+import { ArrowRight, CircleAlert, Pencil, Plus, Receipt, Trash2 } from "lucide-react";
 import { useStore } from "../../../lib/store";
-import type { Case, Period } from "../../../lib/types";
-import { cn, contractTotal, dueDateOf, fmtDate, missingInvoice, money, periodState, tax, triggerLabel, uid, withTax } from "../../../lib/utils";
+import type { Case, Period, QuoteGroup } from "../../../lib/types";
+import { cn, dueDateOf, fmtDate, money, periodState, tax, triggerLabel, uid, withTax } from "../../../lib/utils";
+import { MAIN_LABEL, NOT_MEMBER_MSG, QUOTE_GROUP_LABEL, certifiedCount, groupProgress, membersOf, periodBriefText } from "../../../lib/quote";
 import { Badge, Button, Card, StatGroup } from "../../../components/ui";
 import { InvoicePill, PayPill, RequestCell, RequestInvoiceModal, savePeriodChanges } from "../../../components/finance";
 import { GridCell, useGridDraft, useLeaveGuard, type Change } from "../../../components/grid";
@@ -10,7 +11,11 @@ import { GridCell, useGridDraft, useLeaveGuard, type Change } from "../../../com
 export function FinanceTab({ c }: { c: Case }) {
   const s = useStore();
   const cu = s.customerOf(c);
-  const total = contractTotal(c);
+  const total = s.totalOf(c);
+  // 報價組：主案件的合約總額為組的優惠後合計；非主案件的帳務併入主案件
+  const g = s.quoteOf(c);
+  const isMember = !!g && g.mainCaseId !== c.id;
+  const isMain = !!g && !isMember;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Period[]>(c.periods);
   const [requesting, setRequesting] = useState<Period | null>(null);
@@ -46,23 +51,27 @@ export function FinanceTab({ c }: { c: Case }) {
 
   return (
     <div className="space-y-5">
+      {isMember && g && <MemberBilling g={g} />}
+      {!isMember && (
       <StatGroup
         items={[
-          { label: "合約總額（未稅）", value: money(total), sub: `含稅 ${money(withTax(total))}` },
+          { label: isMain ? `${QUOTE_GROUP_LABEL}合計（未稅）` : "合約總額（未稅）", value: money(total), sub: `含稅 ${money(withTax(total))}` },
           { label: "已開票（含稅）", value: money(invoiced), sub: `${rows.filter((r) => r.p.invoiceNo).length}/${rows.length} 期` },
           { label: "已收款（含稅）", value: money(paid), sub: `${rows.filter((r) => r.p.paidDate).length}/${rows.length} 期` },
           { label: "未收（含稅）", value: money(invoiced - paid), sub: rows.some((r) => r.st.overdue > 0) ? <span className="text-rose-600">有逾期款項</span> : "—" },
         ]}
       />
+      )}
+      {isMain && g && <QuoteBreakdown g={g} />}
 
-      {missingInvoice(c, s.statusOf(c)) && (
+      {s.missingInvoice(c) && (
         <div className="flex items-center gap-3 rounded-xl border border-ink-200 bg-white px-4 py-3 text-[13px] text-ink-700">
           <Receipt className="size-4 shrink-0" />
           <span className="flex-1">案件目前為「{s.statusOf(c)}」，還沒有申請過任何一期發票</span>
         </div>
       )}
 
-      {missingInvoiceInfo && (
+      {missingInvoiceInfo && !isMember && (
         <div className="flex items-center gap-3 rounded-xl border border-ink-200 bg-white px-4 py-3 text-[13px] text-ink-700">
           <CircleAlert className="size-4 shrink-0" />
           <span className="flex-1">發票抬頭、統一編號待補</span>
@@ -74,16 +83,23 @@ export function FinanceTab({ c }: { c: Case }) {
         </div>
       )}
 
+      {(!isMember || c.periods.length > 0) && (
       <Card
-        title="分期請款"
+        title={isMember ? `這筆案件自己還有 ${c.periods.length} 期分期紀錄` : "分期請款"}
         pad={false}
         action={
-          canPlan &&
-          !editing && (
-            <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={startEdit} disabled={!total}>
-              {c.periods.length ? "調整分期" : "設定分期"}
-            </Button>
-          )
+          isMember
+            ? canPlan && (
+                <Button size="sm" icon={<ArrowRight className="size-3.5" />} onClick={() => s.movePeriodsToMain(c.id)}>
+                  移到{MAIN_LABEL}
+                </Button>
+              )
+            : canPlan &&
+              !editing && (
+                <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={startEdit} disabled={!total}>
+                  {c.periods.length ? "調整分期" : "設定分期"}
+                </Button>
+              )
         }
       >
         {editing ? (
@@ -205,10 +221,18 @@ export function FinanceTab({ c }: { c: Case }) {
             </table>
           </div>
         )}
+        {isMain && g && (
+          <p className="border-t border-ink-100 px-5 py-2.5 text-[12.5px] text-ink-500">
+            同組取證進度：{certifiedCount(g, s.cases)}/{g.caseIds.length} 件已取證
+            <span className="ml-2 text-ink-400">第二期以哪一項取證為準由負責人判斷，系統不自動轉待開立</span>
+          </p>
+        )}
       </Card>
+      )}
       {requesting && <RequestInvoiceModal c={c} p={requesting} onClose={() => setRequesting(null)} />}
 
       <div className="grid grid-cols-2 gap-5">
+        {!isMember && (
         <Card title="開票內容">
           <dl className="space-y-3 text-[13px]">
             <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
@@ -229,6 +253,7 @@ export function FinanceTab({ c }: { c: Case }) {
             </div>
           </dl>
         </Card>
+        )}
         <Card title="案件成本" pad={false}>
           <div className="divide-y divide-ink-100">
             <div className="flex items-center justify-between px-5 py-3 text-[13px]">
@@ -250,6 +275,77 @@ export function FinanceTab({ c }: { c: Case }) {
           </div>
         </Card>
       </div>
+    </div>
+  );
+}
+
+// 主案件：各項目報價對照（取自各案件的報價基準），合計列為優惠後合計
+function QuoteBreakdown({ g }: { g: QuoteGroup }) {
+  const s = useStore();
+  const members = membersOf(g, s.cases);
+  const base = (c: Case) => c.pricing.coaching.base + c.pricing.audit.base;
+  return (
+    <Card title="各項目報價" pad={false} action={<span className="text-[12px] text-ink-400">取自各案件的報價基準，只供對照</span>}>
+      <table className="w-full border-separate border-spacing-0 text-[13px]">
+        <thead>
+          <tr className="text-[12px] text-ink-500">
+            <th className="border-b border-ink-100 px-5 py-2 text-left font-medium">項目</th>
+            <th className="border-b border-ink-100 px-3 py-2 text-left font-medium">負責人</th>
+            <th className="border-b border-ink-100 px-5 py-2 text-right font-medium">報價基準（未稅）</th>
+          </tr>
+        </thead>
+        <tbody>
+          {members.map((c) => (
+            <tr key={c.id}>
+              <td className="border-b border-ink-100 px-5 py-2 text-ink-800">
+                {c.item}
+                {c.id === g.mainCaseId && <span className="ml-1.5 text-[11.5px] text-brand-700">{MAIN_LABEL}</span>}
+              </td>
+              <td className="border-b border-ink-100 px-3 py-2 text-ink-600">{s.memberOf(c.owner)?.nickname ?? s.memberOf(c.owner)?.name}</td>
+              <td className="border-b border-ink-100 px-5 py-2 text-right tabular-nums text-ink-700">{money(base(c))}</td>
+            </tr>
+          ))}
+          <tr className="bg-ink-25">
+            <td className="px-5 py-2.5 font-semibold text-ink-900" colSpan={2}>
+              優惠後合計
+              <span className="ml-2 text-[12px] font-normal text-ink-500">報價基準合計 {money(members.reduce((n, c) => n + base(c), 0))}</span>
+            </td>
+            <td className="px-5 text-right font-semibold tabular-nums text-ink-900">{money(g.total)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+// 非主案件：帳務由主案件處理，顯示整組各期進度（白底細邊線，不用色塊）
+function MemberBilling({ g }: { g: QuoteGroup }) {
+  const s = useStore();
+  const progress = groupProgress(g, s.cases, s.settings.payDays);
+  const visible = s.visibleCases.some((x) => x.id === g.mainCaseId);
+  return (
+    <div className="rounded-xl border border-ink-200 bg-white px-4 py-3 text-[13px] shadow-card">
+      <p className="flex flex-wrap items-center gap-1 text-ink-800">
+        帳務由{MAIN_LABEL}處理。金額、分期與發票登記在
+        <button
+          onClick={() => (visible ? s.go({ page: "case", id: g.mainCaseId, tab: "finance" }) : s.toast(NOT_MEMBER_MSG, "info"))}
+          className="font-mono text-[12.5px] font-medium text-brand-700 hover:underline"
+        >
+          {g.mainCaseId}
+        </button>
+      </p>
+      <p className="mt-1 text-[12.5px] text-ink-500">
+        整組進度：
+        {progress.length
+          ? progress.map((p, i) => (
+              <span key={p.n}>
+                {i > 0 && "・"}
+                {periodBriefText(p)}
+                {p.invoice === "已開立" && <span className="tabular-nums"> {money(withTax(p.amount))}</span>}
+              </span>
+            ))
+          : `${MAIN_LABEL}尚未設定分期`}
+      </p>
     </div>
   );
 }

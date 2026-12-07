@@ -79,9 +79,9 @@ export type RelationType = "集團" | "介紹" | "供應鏈";
 export type CustomerRelation = { id: string; from: string; to: string; type: RelationType };
 
 // 案件列表的個人檢視（篩選、分組、版面），只屬於建立的人
-export type CaseFilters = { status: string[]; item: string[]; line: string[]; member: string[]; industry: string[]; region: string[]; verifier: string[]; year: string[] };
+export type CaseFilters = { status: string[]; item: string[]; line: string[]; member: string[]; industry: string[]; region: string[]; verifier: string[]; year: string[]; quote: string[] };
 export type CaseLayout = "list" | "board" | "gantt" | "calendar";
-export type CaseGroup = "status" | "phase" | "item" | "line" | "owner" | "none";
+export type CaseGroup = "status" | "phase" | "item" | "line" | "owner" | "quote" | "none";
 export type DateField = "createdAt" | "visit" | "proposalSent" | "signed" | "courseStart" | "audit" | "certified" | "certExpiry";
 export type DateCond = { id: string; field: DateField; op: "between" | "empty" | "filled"; from?: string; to?: string };
 export type SavedView = { id: string; owner: string; name: string; filters: CaseFilters; dates?: DateCond[]; group: CaseGroup; layout: CaseLayout };
@@ -168,6 +168,19 @@ export type Case = {
   manualStatus?: CaseStatus;
   manualBasis?: CaseStatus;
   ownerLog: OwnerChange[];
+  createdAt: string;
+  createdBy: string;
+};
+
+// 報價組：同一份報價單、客戶一次回簽的多筆案件（Stage 2 測試回饋）。成員關係只存在這裡，案件本身不加欄位
+// 優惠後合計只存在組上；分期、發票與收款存在主案件；回簽日不另存，取主案件的值
+export type QuoteGroup = {
+  id: string;
+  mainCaseId: string;
+  caseIds: string[];
+  total: number; // 優惠後合計（未稅）
+  quoteFile?: { name: string; url: string };
+  note?: string;
   createdAt: string;
   createdBy: string;
 };
