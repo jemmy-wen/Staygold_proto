@@ -91,13 +91,23 @@ void main() {
 }
 `;
 
+// 流動時的解析度上限（相對於 CSS 像素）
+const FLOW_DPR = 1;
+
 // 登入頁左側與系統 sidebar 共用的流動漸層與 fractal glass；不支援 WebGL 時顯示底下的 CSS 深色底
+// 效能：sidebar 整天開著，只畫一張靜態圖；登入頁才流動，跑不動的電腦自動停在靜態一張
 export function FlowGlass({ sidebar, className = "inset-0 size-full" }: { sidebar?: boolean; className?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
-    const gl = canvas?.getContext("webgl", { antialias: false, alpha: false });
-    if (!canvas || !gl) return;
+    if (!canvas) return;
+    // 先要求有 GPU 加速的環境；拿不到（遠端桌面、虛擬機、驅動被封鎖）就退回 CPU 繪製，只畫一張
+    const attrs: WebGLContextAttributes = { antialias: false, alpha: false };
+    const strict: WebGLContextAttributes = { ...attrs, failIfMajorPerformanceCaveat: true };
+    const accelerated = canvas.getContext("webgl", strict);
+    const software = !accelerated;
+    const gl = accelerated ?? canvas.getContext("webgl", attrs);
+    if (!gl) return;
     const compile = (type: number, src: string) => {
       const sh = gl.createShader(type)!;
       gl.shaderSource(sh, src);
@@ -123,14 +133,18 @@ export function FlowGlass({ sidebar, className = "inset-0 size-full" }: { sideba
     gl.uniform1f(gl.getUniformLocation(program, "uSidebar"), sidebar ? 1 : 0);
     const uCss = gl.getUniformLocation(program, "uCss");
 
+    // 靜態時固定在同一個時間點，視窗縮放重畫也是同一張；流動時為 null，跟著時鐘走
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let frozen: number | null = sidebar || software || reduced ? 0 : null;
     // 起始時間加一段位移，一打開就是已經流開的畫面
     const draw = (now: number) => {
-      gl.uniform1f(uTime, now / 1000 + 40);
+      gl.uniform1f(uTime, (frozen ?? now) / 1000 + 40);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
     const resize = () => {
       const r = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // 靜態只畫一次，用完整解析度；流動時每秒重畫，高解析螢幕降到 1 倍，運算量約為四分之一
+      const dpr = Math.min(window.devicePixelRatio || 1, frozen === null ? FLOW_DPR : 2);
       canvas.width = Math.round(r.width * dpr);
       canvas.height = Math.round(r.height * dpr);
       gl.viewport(0, 0, canvas.width, canvas.height);
@@ -142,12 +156,28 @@ export function FlowGlass({ sidebar, className = "inset-0 size-full" }: { sideba
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
     resize();
-    // 系統設定減少動態時只畫靜態一張；其餘約每秒 30 格，流動很慢不需要更高
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return () => ro.disconnect();
+    if (frozen !== null) return () => ro.disconnect();
+    // 約每秒 30 格，流動很慢不需要更高
+    // 開場 1 秒後量 40 格的畫面間隔，中位數超過 40ms（不到 25 格）代表這台電腦跑不動，停在當下這一張
     let raf = 0;
     let last = 0;
+    let start = 0;
+    let prev = 0;
+    const gaps: number[] = [];
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
+      if (!start) start = now;
+      if (gaps.length < 40 && now - start > 1000) {
+        // 超過 1 秒的間隔是分頁切到背景，不算
+        if (prev && now - prev < 1000) gaps.push(now - prev);
+        if (gaps.length === 40 && [...gaps].sort((x, y) => x - y)[20] > 40) {
+          frozen = now;
+          cancelAnimationFrame(raf);
+          resize();
+          return;
+        }
+      }
+      prev = now;
       if (now - last < 33) return;
       last = now;
       draw(now);
