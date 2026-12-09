@@ -6,7 +6,7 @@ import { createRenewal } from "../../../lib/caseOps";
 import { milestoneCandidates } from "../../../lib/rules";
 import type { Case, Milestones, Period, PriceTier } from "../../../lib/types";
 import { TODAY, addDays, cn, daysSince, daysUntil, fmtDate, fmtShort, money, nowStamp, periodState, triggerLabel } from "../../../lib/utils";
-import { MAIN_LABEL, MERGED_LABEL, NOT_MEMBER_MSG, QUOTE_GROUP_LABEL, groupProgress, membersOf, periodBriefText } from "../../../lib/quote";
+import { QUOTE_GROUP_LABEL, origOf } from "../../../lib/quote";
 import { VERIFIERS } from "../../../lib/seed";
 import { Avatar, Badge, Button, Card, KV, OptionList, Popover } from "../../../components/ui";
 import { InvoicePill, RequestCell, RequestInvoiceModal, canRequestInvoice } from "../../../components/finance";
@@ -41,11 +41,9 @@ function ReviewCard({ c }: { c: Case }) {
   const seePrice = s.perms.financeAmounts || s.perms.reviewPrice || isOwner;
   const editable = isOwner || (s.perms.casesEdit && s.perms.financeAmounts);
   const [note, setNote] = useState("");
-  // 報價組：特惠價併入組的優惠後合計，審核只在主案件操作
+  // 報價組：本案照常審核與填報價（原本報價），整合後報價顯示在表格下方
   const g = s.quoteOf(c);
-  const isMain = !!g && g.mainCaseId === c.id;
-  const main = g && !isMain ? s.cases.find((x) => x.id === g.mainCaseId) : undefined;
-  const reviewSrc = main ?? c;
+  const reviewSrc = c;
   const total = s.totalOf(c);
 
   const grid = useGridDraft((changes: Change[]) => {
@@ -70,8 +68,6 @@ function ReviewCard({ c }: { c: Case }) {
       review: next,
       reviewLog: [...x.reviewLog, { time: nowStamp(), by: s.me.id, action, stage: action === "送出審核" ? undefined : stage, note: note || undefined }],
     }));
-    // 同組其他案件只同步審核進度；審核紀錄只寫在主案件，不清除其他案件手動設定的狀態
-    if (g) g.caseIds.filter((id) => id !== c.id).forEach((id) => s.updateCase(id, (x) => ({ ...x, review: next })));
     s.log({ module: "案件", caseId: c.id, refId: g?.id, target: "審核", action: action === "退回" ? `${stage}退回` : action, before: st, after: note || undefined });
     s.toast(action === "送出審核" ? "已送出審核" : action === "退回" ? "已退回" : action === "核價核可" ? "已核可報價" : "內容已核可");
     setNote("");
@@ -108,13 +104,6 @@ function ReviewCard({ c }: { c: Case }) {
                     {(["list", "base", "special"] as const).map((f, i) => {
                       const field = `${k}.${f}`;
                       const orig = t[f] ? String(t[f]) : "";
-                      // 組內案件的特惠價不可編輯，原值留在資料裡，移出後恢復使用
-                      if (g && f === "special")
-                        return (
-                          <td key={f} className="h-11 border-b border-r border-ink-100 px-3 text-right text-[12.5px] text-ink-400">
-                            併入合計
-                          </td>
-                        );
                       return (
                         <GridCell
                           key={f}
@@ -131,7 +120,7 @@ function ReviewCard({ c }: { c: Case }) {
                         />
                       );
                     })}
-                    <td className="border-b border-ink-100 px-4 text-right text-[12.5px] tabular-nums text-ink-500">{t.base && !g ? `${off}%` : "—"}</td>
+                    <td className="border-b border-ink-100 px-4 text-right text-[12.5px] tabular-nums text-ink-500">{t.base ? `${off}%` : "—"}</td>
                   </tr>
                 );
               })}
@@ -139,11 +128,7 @@ function ReviewCard({ c }: { c: Case }) {
                 <td className="px-4 py-2.5 font-semibold text-ink-900">合計（未稅）</td>
                 <td className="px-3 text-right tabular-nums text-ink-600">{money(c.pricing.coaching.list + c.pricing.audit.list)}</td>
                 <td className="px-3 text-right tabular-nums text-ink-600">{money(c.pricing.coaching.base + c.pricing.audit.base)}</td>
-                {g && !isMain ? (
-                  <td className="px-3 text-right text-[12.5px] text-ink-400">{MERGED_LABEL}</td>
-                ) : (
-                  <td className="px-3 text-right text-[14px] font-semibold tabular-nums text-ink-900">{money(total)}</td>
-                )}
+                <td className="px-3 text-right text-[14px] font-semibold tabular-nums text-ink-900">{money(origOf(c))}</td>
                 <td />
               </tr>
             </tbody>
@@ -165,27 +150,27 @@ function ReviewCard({ c }: { c: Case }) {
           </div>
         </div>
       ) : null}
-      {isMain && g && (s.perms.financeAmounts || s.perms.reviewPrice || isOwner) && <QuoteItems groupId={g.id} editable={editable} />}
-      {main && (
-        <p className="mt-4 flex items-center gap-1.5 text-[12.5px] text-ink-600">
-          <span className="size-1.5 rounded-full bg-ink-300" />
-          企劃書審核由{MAIN_LABEL}送出：
-          <button
-            onClick={() => (s.visibleCases.some((x) => x.id === main.id) ? s.go({ page: "case", id: main.id }) : s.toast(NOT_MEMBER_MSG, "info"))}
-            className="font-mono text-[12px] text-brand-700 hover:underline"
-          >
-            {main.id}
-          </button>
-        </p>
+      {g && seePrice && (
+        <div className="mt-3 flex items-center gap-2 rounded-lg border border-ink-200 px-4 py-2.5 text-[12.5px]">
+          <span className="text-ink-500">{QUOTE_GROUP_LABEL}</span>
+          <span className="min-w-0 truncate text-ink-800">{g.name}</span>
+          <span className="ml-auto shrink-0 text-ink-500">本案整合後報價</span>
+          <span className="shrink-0 font-semibold tabular-nums text-ink-900">{money(total)}</span>
+          {s.perms.financeAmounts && (
+            <button onClick={() => s.go({ page: "case", id: c.id, tab: "finance" })} className="shrink-0 font-medium text-brand-700 hover:underline">
+              查看報價表
+            </button>
+          )}
+        </div>
       )}
-      {!main && (c.review === "none" || c.review === "drafting") && (isOwner || s.perms.casesEdit) && (
+      {(c.review === "none" || c.review === "drafting") && (isOwner || s.perms.casesEdit) && (
         <div className="mt-4 flex items-center justify-end gap-3">
           <Button variant="dark" icon={<Send className="size-4" />} onClick={() => act("送出審核")}>
             送出審核
           </Button>
         </div>
       )}
-      {!main && ((c.review === "content" && s.perms.reviewContent) || (c.review === "price" && s.perms.reviewPrice)) && (
+      {((c.review === "content" && s.perms.reviewContent) || (c.review === "price" && s.perms.reviewPrice)) && (
         <div className="mt-4 rounded-lg border border-ink-200 bg-ink-25 p-4">
           <p className="text-[13px] font-semibold text-ink-900">{c.review === "content" ? "審核輔導內容" : "最終審核與核價"}</p>
           <textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="審核意見" className="mt-3 h-16 w-full resize-none rounded-lg border border-ink-200 bg-white px-3 py-2 text-[13px] outline-none focus:border-ink-400 focus:ring-[3px] focus:ring-ink-100" />
@@ -202,7 +187,7 @@ function ReviewCard({ c }: { c: Case }) {
 
       {reviewSrc.reviewLog.length > 0 && (
         <div className="mt-5 border-t border-ink-100 pt-4">
-          <p className="mb-3 text-[12px] font-medium text-ink-500">審核紀錄{main && `（${MAIN_LABEL}）`}</p>
+          <p className="mb-3 text-[12px] font-medium text-ink-500">審核紀錄</p>
           <ol className="space-y-3">
             {[...reviewSrc.reviewLog].reverse().map((r, i) => {
               const who = s.memberOf(r.by);
@@ -229,79 +214,6 @@ function ReviewCard({ c }: { c: Case }) {
   );
 }
 
-
-// 主案件：同一份報價的各項目，牌價與報價基準取各案件自己填的值；優惠後合計只填在這裡
-function QuoteItems({ groupId, editable }: { groupId: string; editable: boolean }) {
-  const s = useStore();
-  const g = s.quoteGroups.find((x) => x.id === groupId)!;
-  const members = membersOf(g, s.cases);
-  const sum = (c: Case, f: "list" | "base") => c.pricing.coaching[f] + c.pricing.audit[f];
-  const listSum = members.reduce((n, c) => n + sum(c, "list"), 0);
-  const baseSum = members.reduce((n, c) => n + sum(c, "base"), 0);
-  const off = baseSum ? Math.round(((g.total - baseSum) / baseSum) * 100) : 0;
-  const grid = useGridDraft((changes: Change[]) => {
-    const ch = changes[0];
-    if (ch) s.updateQuote(g.id, { total: Number(ch.value) || 0 }, "優惠後合計", money(Number(ch.original) || 0), money(Number(ch.value) || 0));
-  });
-  const orig = String(g.total || "");
-  return (
-    <div className="mt-4 overflow-hidden rounded-lg border border-ink-200">
-      <p className="border-b border-ink-200 bg-ink-25 px-4 py-2 text-[12px] font-medium text-ink-600">同一份報價的項目・{members.length} 件</p>
-      <table className="w-full border-separate border-spacing-0 text-[13px]">
-        <thead>
-          <tr className="text-[12px] text-ink-500">
-            <th className="border-b border-ink-100 px-4 py-2 text-left font-medium">項目</th>
-            <th className="border-b border-ink-100 px-3 py-2 text-left font-medium">負責人</th>
-            <th className="border-b border-ink-100 px-3 py-2 text-right font-medium">牌價合計</th>
-            <th className="border-b border-ink-100 px-3 py-2 text-right font-medium">報價基準合計</th>
-            <th className="border-b border-ink-100 px-4 py-2 text-right font-medium">折讓</th>
-          </tr>
-        </thead>
-        <tbody>
-          {members.map((c) => (
-            <tr key={c.id}>
-              <td className="border-b border-ink-100 px-4 py-2 text-ink-800">
-                {c.item}
-                {c.id === g.mainCaseId && <span className="ml-1.5 text-[11.5px] text-brand-700">{MAIN_LABEL}</span>}
-              </td>
-              <td className="border-b border-ink-100 px-3 py-2 text-ink-600">{s.memberOf(c.owner)?.nickname ?? s.memberOf(c.owner)?.name}</td>
-              <td className="border-b border-ink-100 px-3 py-2 text-right tabular-nums text-ink-600">{money(sum(c, "list"))}</td>
-              <td className="border-b border-ink-100 px-3 py-2 text-right tabular-nums text-ink-800">{money(sum(c, "base"))}</td>
-              <td className="border-b border-ink-100 px-4 py-2" />
-            </tr>
-          ))}
-          <tr className="bg-ink-25">
-            <td className="px-4 py-2.5 font-semibold text-ink-900" colSpan={2}>
-              合計（未稅）
-            </td>
-            <td className="px-3 text-right tabular-nums text-ink-600">{money(listSum)}</td>
-            <td className="px-3 text-right tabular-nums text-ink-600">{money(baseSum)}</td>
-            <td className="px-4 text-right text-[12.5px] tabular-nums text-ink-500">{baseSum && g.total ? `${off}%` : "—"}</td>
-          </tr>
-        </tbody>
-      </table>
-      <div className="flex items-center gap-3 border-t border-ink-100 px-4 py-2.5 text-[12.5px]">
-        <span className="text-ink-500">優惠後合計（未稅）</span>
-        <div className="w-40 pl-2">
-          <GridCell
-            as="div"
-            type="number"
-            align="right"
-            value={grid.get(g.id, "total", orig)}
-            dirty={grid.dirty(g.id, "total")}
-            editable={editable}
-            placeholder="—"
-            format={(v) => money(Number(v))}
-            className="text-[14px] font-semibold tabular-nums text-ink-900"
-            onChange={(v) => grid.set(g.id, "total", orig, v)}
-          />
-        </div>
-        <span className="text-ink-400">比報價基準合計 {baseSum && g.total ? `${off}%` : "—"}</span>
-        <span className="ml-auto text-ink-400">{QUOTE_GROUP_LABEL}的合約總額，分期請款依此計算</span>
-      </div>
-    </div>
-  );
-}
 
 function InfoCard({ c }: { c: Case }) {
   const s = useStore();
@@ -368,31 +280,6 @@ function InfoCard({ c }: { c: Case }) {
 function InvoiceRequestCard({ c }: { c: Case }) {
   const s = useStore();
   const [requesting, setRequesting] = useState<Period | null>(null);
-  const g = s.quoteOf(c);
-  // 非主案件：帳務由主案件處理，負責人與協作者看得到整組各期狀態，不含金額
-  if (g && g.mainCaseId !== c.id) {
-    if (s.perms.financeAmounts || (s.me.id !== c.owner && !c.coOwners.includes(s.me.id))) return null;
-    const main = s.cases.find((x) => x.id === g.mainCaseId);
-    const mainOwner = s.memberOf(main?.owner);
-    const progress = groupProgress(g, s.cases, s.settings.payDays);
-    return (
-      <Card title="帳務由主案件處理" pad={false}>
-        <p className="border-b border-ink-100 px-5 py-2.5 text-[12.5px] text-ink-600">
-          {QUOTE_GROUP_LABEL}的分期與發票登記在{MAIN_LABEL} <span className="font-mono text-[12px] text-ink-800">{g.mainCaseId}</span>
-        </p>
-        <div className="divide-y divide-ink-100">
-          {progress.length === 0 && <p className="px-5 py-3 text-[12.5px] text-ink-500">{MAIN_LABEL}尚未設定分期</p>}
-          {progress.map((p) => (
-            <div key={p.n} className="flex items-center gap-3 px-5 py-2.5 text-[12.5px]">
-              <span className="flex-1 text-ink-800">{periodBriefText(p)}</span>
-              <span className="text-ink-500">{p.paidDate ? `收款 ${fmtDate(p.paidDate)}` : p.invoiceDate ? `開立 ${fmtDate(p.invoiceDate)}` : "—"}</span>
-            </div>
-          ))}
-        </div>
-        <p className="border-t border-ink-100 px-5 py-2.5 text-[12px] text-ink-500">需要開票請聯絡{MAIN_LABEL}負責人 {mainOwner?.nickname ?? mainOwner?.name ?? "—"}</p>
-      </Card>
-    );
-  }
   if (s.perms.financeAmounts || s.me.id !== c.owner || !canRequestInvoice(s, c) || !c.periods.length) return null;
   const missing = s.missingInvoice(c);
   return (

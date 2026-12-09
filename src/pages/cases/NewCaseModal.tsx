@@ -18,7 +18,7 @@ export function NewCaseModal({
 }: {
   open: boolean;
   onClose: () => void;
-  preset?: { customerId?: string; newCustomer?: Partial<Customer>; item?: string; mode?: Mode; copyFrom?: string; quoteWith?: string };
+  preset?: { customerId?: string; newCustomer?: Partial<Customer>; item?: string; mode?: Mode; copyFrom?: string; quoteGroup?: string };
   onCreated?: (c: Case) => void;
 }) {
   const s = useStore();
@@ -26,12 +26,12 @@ export function NewCaseModal({
   const defaultOwner = consultants.some((m) => m.id === s.me.id) ? s.me.id : "";
   const [mode, setMode] = useState<Mode>(preset?.mode ?? "new");
   const [custMode, setCustMode] = useState<"exist" | "new">(preset?.newCustomer ? "new" : "exist");
-  const presetQuote = s.cases.find((c) => c.id === preset?.quoteWith);
+  const presetGroup = s.quoteGroups.find((g) => g.id === preset?.quoteGroup);
+  const presetQuote = presetGroup ? s.cases.find((c) => c.id === presetGroup.caseIds[0]) : undefined;
   const [customerId, setCustomerId] = useState(preset?.customerId ?? presetQuote?.customerId ?? "");
-  // 與既有案件同一份報價：勾選後選一筆案件，建立後加入它的報價組（沒有組就以它為主案件建組）
+  // 加入報價組：勾選後選一個既有的報價組，建立後列為成員
   const [quoteOn, setQuoteOn] = useState(!!presetQuote);
-  const [quoteWith, setQuoteWith] = useState(presetQuote?.id ?? "");
-  const [quoteAll, setQuoteAll] = useState(false);
+  const [quoteWith, setQuoteWith] = useState(presetGroup?.id ?? "");
   const [nc, setNc] = useState({
     short: preset?.newCustomer?.short ?? "",
     enCode: preset?.newCustomer?.enCode ?? "",
@@ -94,14 +94,13 @@ export function NewCaseModal({
   const folderName = draftCustomer && item ? folderL3(draftCustomer, effectiveSite, item, year) : "";
   const valid = !!caseId && !!owner && (mode === "new" || !!prev);
 
-  // 同一份報價的候選：預設同客戶（含其他廠區）與集團關係客戶的案件，可切換顯示其他客戶
+  // 報價組候選：同客戶（含集團關係客戶）的報價組排前面
   const quoteCandidates = useMemo(() => {
     const cid = existing?.id;
     const group = new Set(s.relations.filter((r) => r.type === "集團" && (r.from === cid || r.to === cid)).flatMap((r) => [r.from, r.to]));
-    return s.visibleCases
-      .filter((c) => quoteAll || c.customerId === cid || group.has(c.customerId) || c.id === quoteWith)
-      .sort((a, b) => Number(b.customerId === cid) - Number(a.customerId === cid) || b.year.localeCompare(a.year) || a.id.localeCompare(b.id));
-  }, [s.visibleCases, s.relations, existing?.id, quoteAll, quoteWith]);
+    const near = (g: { caseIds: string[] }) => s.cases.some((c) => g.caseIds.includes(c.id) && (c.customerId === cid || group.has(c.customerId)));
+    return [...s.quoteGroups].sort((a, b) => Number(near(b)) - Number(near(a)));
+  }, [s.quoteGroups, s.cases, s.relations, existing?.id]);
 
   const copyable = useMemo(() => s.visibleCases.filter((c) => !s.cases.some((x) => x.previousCase === c.id)).sort((a, b) => b.year.localeCompare(a.year)), [s.visibleCases, s.cases]);
 
@@ -109,8 +108,7 @@ export function NewCaseModal({
     setMode(preset?.mode ?? "new");
     setCustomerId(preset?.customerId ?? presetQuote?.customerId ?? "");
     setQuoteOn(!!presetQuote);
-    setQuoteWith(presetQuote?.id ?? "");
-    setQuoteAll(false);
+    setQuoteWith(presetGroup?.id ?? "");
     setCopyFrom(preset?.copyFrom ?? "");
     setItem(preset?.item ?? "");
     setSite("");
@@ -147,7 +145,9 @@ export function NewCaseModal({
     s.log({ module: "案件", caseId: c.id, target: "案件", action: mode === "copy" ? "複製舊案件建立案件" : "建立案件", before: prev?.id, after: c.id });
     if (custMode === "new" && mode === "new") s.log({ module: "客戶", target: draftCustomer.short, action: "新增客戶" });
     // 加入報價組：提示上的「復原」只撤銷加入，不刪除案件
-    if (mode === "new" && quoteOn && quoteWith) s.joinQuote(c.id, quoteWith, `已建立案件 ${c.id}，並加入 ${quoteWith} 的${QUOTE_GROUP_LABEL}`);
+    // 加入報價組：新案件還沒有報價，整合後報價先記 0，之後在「編輯報價組」分攤
+    const qg = mode === "new" && quoteOn ? s.quoteGroups.find((g) => g.id === quoteWith) : undefined;
+    if (qg) s.updateQuote(qg.id, { caseIds: [...qg.caseIds, c.id], alloc: { ...qg.alloc, [c.id]: 0 } }, "成員", undefined, `加入 ${c.id}`);
     else s.toast(`已建立案件 ${c.id}`);
     onClose();
     reset();
@@ -251,7 +251,7 @@ export function NewCaseModal({
           </>
         ) : (
           <>
-            <Field label="複製哪一個舊案件" required hint="複製舊案件用於續證。同一份報價的多個項目，請用「新案件」並勾選「與既有案件同一份報價」。">
+            <Field label="複製哪一個舊案件" required hint="複製舊案件用於續證。同一個 package 的多個項目，請用「新案件」逐筆建立，再勾「加入報價組」或在案件列表「建立報價組」。">
               <Select value={copyFrom} onChange={pickPrev} placeholder="選擇前案" options={copyable.map((c) => ({ value: c.id, label: `${c.id}（${s.statusOf(c)}）` }))} />
             </Field>
             {existing && (
@@ -304,24 +304,17 @@ export function NewCaseModal({
             <div className="mt-3">
               <label className="flex cursor-pointer items-center gap-2 text-[13px] text-ink-800">
                 <Checkbox checked={quoteOn} onChange={setQuoteOn} />
-                與既有案件同一份報價
+                加入{QUOTE_GROUP_LABEL}
               </label>
               {quoteOn && (
-                <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 pl-6">
+                <div className="mt-2 space-y-1.5 pl-6">
                   <Select
                     value={quoteWith}
                     onChange={setQuoteWith}
-                    placeholder={quoteCandidates.length ? "選擇同一份報價的案件" : "這個客戶還沒有其他案件"}
-                    options={quoteCandidates.map((c) => {
-                      const g = s.quoteOf(c);
-                      return { value: c.id, label: `${c.id}・${c.item}`, hint: g ? `已在${QUOTE_GROUP_LABEL}・${g.caseIds.length} 件` : s.statusOf(c) };
-                    })}
+                    placeholder={quoteCandidates.length ? `選擇${QUOTE_GROUP_LABEL}` : `還沒有${QUOTE_GROUP_LABEL}，可在案件列表建立`}
+                    options={quoteCandidates.map((g) => ({ value: g.id, label: g.name, hint: `${g.caseIds.length} 筆案件` }))}
                   />
-                  <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[12px] text-ink-500">
-                    <Checkbox checked={quoteAll} onChange={setQuoteAll} />
-                    顯示其他客戶
-                  </label>
-                  <p className="col-span-2 text-[11.5px] text-ink-400">建立後加入該案件的{QUOTE_GROUP_LABEL}，金額只算一次、分期與發票登記在主案件；Drive 資料夾仍各自綁定。</p>
+                  <p className="text-[11.5px] text-ink-400">建立後列在{QUOTE_GROUP_LABEL}中，案件仍各自負責、綁 Drive 與請款；整合後報價可在「編輯{QUOTE_GROUP_LABEL}」分攤。</p>
                 </div>
               )}
             </div>

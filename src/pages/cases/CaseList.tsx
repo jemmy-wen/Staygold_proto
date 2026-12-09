@@ -4,7 +4,8 @@ import { ArrowUpRight, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Fil
 import { useStore, type CaseFilter } from "../../lib/store";
 import type { Case, CaseFilters, CaseGroup, CaseLayout, CaseStatus, DateCond, DateField, QuoteGroup, SavedView } from "../../lib/types";
 import { STAGE_DEFAULT, STAGE_SWATCHES, STATUSES, STATUS_PHASE, TODAY, addDays, cn, fmtDate, lineOf, money, openParam, stageTint, toDate, uid } from "../../lib/utils";
-import { MAIN_LABEL, MERGED_LABEL, QUOTE_GROUP_LABEL, membersOf } from "../../lib/quote";
+import { QUOTE_GROUP_LABEL, membersOf, origOf } from "../../lib/quote";
+import { QuoteGroupModal, QuoteTag } from "./QuoteGroupBar";
 import { Avatar, Button, Empty, Input, MenuItem, OptionList, Popover, SearchInput, Segmented, Select, StatusIcon, StatusPill, ease, inputCls } from "../../components/ui";
 import { NewCaseModal } from "./NewCaseModal";
 import { ActivityButton } from "../../components/Activity";
@@ -13,12 +14,6 @@ import { useStatusChange } from "../../components/StatusChange";
 
 const EMPTY: CaseFilters = { status: [], item: [], line: [], member: [], industry: [], region: [], verifier: [], year: [], quote: [] };
 const FILTER_LABEL: Record<keyof CaseFilters, string> = { status: "案件狀態", item: "驗證項目", line: "類別", member: "負責人／協作者", industry: "產業別", region: "地區", verifier: "驗證單位", year: "稽核年度", quote: QUOTE_GROUP_LABEL };
-// 報價組篩選：屬於報價組、主案件、不屬於報價組
-const QUOTE_FILTER = [
-  { value: "in", label: `屬於${QUOTE_GROUP_LABEL}` },
-  { value: "main", label: MAIN_LABEL },
-  { value: "none", label: `不屬於${QUOTE_GROUP_LABEL}` },
-];
 const GROUPS: { value: CaseGroup; label: string }[] = [
   { value: "status", label: "案件狀態" },
   { value: "phase", label: "流程階段" },
@@ -76,6 +71,7 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
   const [preset, setPreset] = useState(filter?.ids ? { ids: filter.ids, label: filter.label ?? "" } : null);
   const [q, setQ] = useState("");
   const [creating, setCreating] = useState(openParam("newCase") || openParam("copyCase") || openParam("newCaseQuote"));
+  const [creatingQuote, setCreatingQuote] = useState(openParam("newQuote"));
   const dirty = !!preset || !viewId || JSON.stringify(filters) !== JSON.stringify(base.filters) || JSON.stringify(dates) !== JSON.stringify(base.dates ?? []) || group !== base.group || layout !== base.layout;
 
   const applyView = (v: View) => {
@@ -121,7 +117,8 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
       region: opt(uniq(all.map((c) => s.customerOf(c).region))),
       verifier: opt(uniq(all.map((c) => c.verifier))),
       year: opt(uniq(all.map((c) => c.year)).sort().reverse()),
-      quote: QUOTE_FILTER,
+      // 報價組篩選：列出每個報價組的名稱，最後是不屬於報價組
+      quote: [...s.quoteGroups.map((g) => ({ value: g.id, label: g.name })), { value: "none", label: `不屬於${QUOTE_GROUP_LABEL}` }],
     } as Record<keyof CaseFilters, { value: string; label: string }[]>;
   }, [all, s]);
   const facets: Facet[] = (Object.keys(FILTER_LABEL) as (keyof CaseFilters)[]).map((k) => ({
@@ -145,6 +142,9 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
         <h1 className="text-[22px] font-semibold tracking-tight text-ink-900">案件</h1>
         <div className="flex items-center gap-2">
           <ActivityButton title="案件" match={(a) => a.module === "案件" || a.module === "Email"} />
+          {s.perms.casesEdit && (
+            <Button onClick={() => setCreatingQuote(true)}>建立{QUOTE_GROUP_LABEL}</Button>
+          )}
           {s.perms.casesCreate && (
             <Button variant="dark" icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>
               新增案件
@@ -249,15 +249,15 @@ export function CaseList({ filter }: { filter?: CaseFilter }) {
           <CalendarView cases={list} />
         )}
       </div>
-      <NewCaseModal open={creating} onClose={() => setCreating(false)} preset={openParam("copyCase") ? { mode: "copy", copyFrom: "LISHENG-大社廠-ISO14001-2025-01" } : openParam("newCaseQuote") ? { quoteWith: "CHENGYING-ISO14064-2026-01" } : undefined} />
+      <NewCaseModal open={creating} onClose={() => setCreating(false)} preset={openParam("copyCase") ? { mode: "copy", copyFrom: "LISHENG-大社廠-ISO14001-2025-01" } : openParam("newCaseQuote") ? { quoteGroup: "qg1" } : undefined} />
+      {creatingQuote && <QuoteGroupModal onClose={() => setCreatingQuote(false)} />}
     </div>
   );
 }
 
 const caseValues = (c: Case, k: keyof CaseFilters, s: ReturnType<typeof useStore>): string[] => {
   const cu = s.customerOf(c);
-  const role = s.quoteRole(c);
-  const quote = role === "main" ? ["in", "main"] : role ? ["in"] : ["none"];
+  const quote = [s.quoteOf(c)?.id ?? "none"];
   return { status: [s.statusOf(c)], item: [c.item], line: [lineOf(c.item)], member: [c.owner, ...c.coOwners], industry: [cu.industry], region: [cu.region], verifier: [c.verifier], year: [c.year], quote }[k];
 };
 
@@ -265,14 +265,13 @@ type Group = { key: string; label: string; status?: CaseStatus; stage?: string; 
 // 看板依狀態分組時保留空欄，全部狀態都顯示
 function groupCases(list: Case[], group: CaseGroup, s: ReturnType<typeof useStore>, keepEmpty = false): Group[] {
   if (group === "none") return [{ key: "all", label: "全部", cases: list }];
-  // 報價組：每個組一個分組，主案件排第一；最後一組為不屬於報價組的案件
+  // 報價組：每個組一個分組（以報價組名稱為標題）；最後一組為不屬於報價組的案件
   if (group === "quote") {
     const ids = new Set(list.map((c) => c.id));
     const out: Group[] = s.quoteGroups
       .map((g) => {
         const own = membersOf(g, list).filter((c) => ids.has(c.id));
-        const main = s.cases.find((c) => c.id === g.mainCaseId);
-        return { key: g.id, label: `${main ? s.customerOf(main).short : QUOTE_GROUP_LABEL}・${g.caseIds.length} 件`, cases: own, quote: g };
+        return { key: g.id, label: `${g.name}・${g.caseIds.length} 件`, cases: own, quote: g };
       })
       .filter((g) => g.cases.length);
     const rest = list.filter((c) => !s.quoteOf(c));
@@ -512,7 +511,7 @@ function ListView({ groups }: { groups: Group[] }) {
                         </span>
                         <span className="min-w-0 text-ink-700">
                           <span className="block truncate">{c.item}</span>
-                          {s.quoteRole(c) === "main" && <span className="block text-[11.5px] text-ink-400">{MAIN_LABEL}</span>}
+                          {s.quoteOf(c) && <QuoteTag g={s.quoteOf(c)!} className="mt-0.5" />}
                         </span>
                         <span onClick={(e) => e.stopPropagation()}>
                           <StatusSelect c={c} onPick={(st) => change.request(c.id, st)} />
@@ -538,16 +537,15 @@ function ListView({ groups }: { groups: Group[] }) {
   );
 }
 
-// 合約金額欄：主案件顯示報價組合計，非主案件併入主案件
+// 合約金額欄：報價組的案件顯示整合後報價，下方灰字為原本報價
 function AmountCell({ c }: { c: Case }) {
   const s = useStore();
   const g = s.quoteOf(c);
-  if (g && g.mainCaseId !== c.id) return <span className="text-right text-[12px] text-ink-400">{MERGED_LABEL}</span>;
   const total = s.totalOf(c);
   return (
     <span className="text-right tabular-nums text-ink-800">
       {total ? money(total) : "—"}
-      {g && <span className="block text-[11px] font-normal text-ink-400">組合計</span>}
+      {g && <span className="block text-[11px] font-normal text-ink-400">原本 {money(origOf(c))}</span>}
     </span>
   );
 }
@@ -631,13 +629,8 @@ function BoardView({ groups }: { groups: Group[] }) {
                     </p>
                     <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12px] text-ink-500">
                       <span className="truncate">{c.item}</span>
-                      {s.quoteOf(c) && (
-                        <span className="flex shrink-0 items-center gap-1 text-[11px] text-ink-400">
-                          <span className="size-1.5 rounded-full bg-ink-300" />
-                          {QUOTE_GROUP_LABEL}
-                        </span>
-                      )}
                     </p>
+                    {s.quoteOf(c) && <QuoteTag g={s.quoteOf(c)!} className="mt-1.5" />}
                     <div className="mt-2.5 flex items-center justify-between">
                       {!g.status ? <StatusPill status={s.statusOf(c)} /> : <span className="truncate font-mono text-[11px] text-ink-400">{c.id}</span>}
                       <Members c={c} />

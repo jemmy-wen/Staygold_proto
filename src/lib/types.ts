@@ -171,14 +171,14 @@ export type Case = {
   createdAt: string;
   createdBy: string;
 };
-
-// 報價組：同一份報價單、客戶一次回簽的多筆案件（Stage 2 測試回饋）。成員關係只存在這裡，案件本身不加欄位
-// 優惠後合計只存在組上；分期、發票與收款存在主案件；回簽日不另存，取主案件的值
+// 報價組：多筆案件包成一個 package 做整合報價（Stage 2 測試回饋）。成員地位相同、沒有主從；成員關係只存在這裡，案件本身不加欄位
+// 優惠後合計與各案件的整合後報價存在組上；分期、發票與收款仍各案自己登記
 export type QuoteGroup = {
   id: string;
-  mainCaseId: string;
-  caseIds: string[];
+  name: string; // 自訂名稱，例：承穎印刷 2026 三項整合報價
+  caseIds: string[]; // 成員地位相同，沒有主從
   total: number; // 優惠後合計（未稅）
+  alloc: Record<string, number>; // 各案件的整合後報價（未稅），加總應等於 total；各案依此請款
   quoteFile?: { name: string; url: string };
   note?: string;
   createdAt: string;

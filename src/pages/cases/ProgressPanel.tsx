@@ -149,9 +149,7 @@ export function ProgressPanel({ c, goReview }: { c: Case; goReview: () => void }
     }
   };
   const phases = [...new Set(STATUSES.map((x) => STATUS_PHASE[x]))];
-  // 報價組的非主案件：審核在主案件進行，日期取主案件的審核紀錄
-  const qgr = s.quoteOf(c);
-  const reviewLog = (qgr && qgr.mainCaseId !== c.id ? s.cases.find((x) => x.id === qgr.mainCaseId)?.reviewLog : undefined) ?? c.reviewLog;
+  const reviewLog = c.reviewLog;
   const reviewDate = (action: string) => {
     const r = [...reviewLog].reverse().find((x) => x.action === action);
     return r ? r.time.slice(5, 10).replace("/", "/") : undefined;

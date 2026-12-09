@@ -2,7 +2,7 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { Briefcase, Building2, ChevronRight, CopyPlus, Factory, FolderOpen, IdCard, Lock, MapPin, Network, Plus } from "lucide-react";
 import { useStore } from "../lib/store";
-import { MAIN_LABEL, NOT_MEMBER_MSG, QUOTE_GROUP_LABEL } from "../lib/quote";
+import { NOT_MEMBER_MSG } from "../lib/quote";
 import { INDUSTRIES, REGIONS } from "../lib/seed";
 import type { Customer } from "../lib/types";
 import { CUSTOMER_FIELD_LABEL, REFERRALS, readCustomerField, writeCustomerField } from "../lib/customerFields";
@@ -143,7 +143,7 @@ export function CustomerDetail({ id, tab: initial }: { id: string; tab?: string 
                       <td className={cn(td, "font-mono text-[12px]")}>
                         {x.id}
                         {x.previousCase && <span className="block font-sans text-[11px] text-ink-400">續 {x.previousCase}</span>}
-                        {s.quoteRole(x) && <span className="block font-sans text-[11px] text-ink-400">{QUOTE_GROUP_LABEL}{s.quoteRole(x) === "main" ? `・${MAIN_LABEL}` : ""}</span>}
+                        {s.quoteOf(x) && <span className="block font-sans text-[11px] text-ink-400">{s.quoteOf(x)!.name}</span>}
                       </td>
                       <td className={cn(td, "font-medium")}>{x.item}</td>
                       <td className={cn(td, "text-ink-600")}>{x.category}</td>

@@ -384,12 +384,11 @@ function Finance({ cases, range }: { cases: Case[]; range: Range }) {
   const r = rangeOf(range);
   const label = RANGE_LABEL[range];
   const ar = cases.flatMap((c) => c.periods.map((p) => ({ c, p, st: periodState(p, s.settings.payDays) }))).filter((x) => x.st.pay === "待收款");
-  // 簽約金額：報價組以主案件計一次（回簽日取組的日期、金額為優惠後合計），非主案件略過
+  // 簽約金額：報價組的案件以整合後報價計（加總即優惠後合計），回簽日沒填時取同組最早的回簽日
   const signed = cases
     .map((c) => {
       const g = s.quoteOf(c);
-      if (g && g.mainCaseId !== c.id) return null;
-      const date = g ? groupDate(g, s.cases, "signed") : c.milestones.signed;
+      const date = c.milestones.signed ?? (g ? groupDate(g, s.cases, "signed") : undefined);
       const amount = s.totalOf(c);
       return inRange(date, r) && amount > 0 ? { c, amount } : null;
     })

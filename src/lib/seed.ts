@@ -443,8 +443,8 @@ export const casesSeed: Case[] = withCollaborators([
     ownerLog: [{ time: "2026/10/27 10:05", from: "—", to: "con2", by: "admin2" }],
     createdAt: "2026/10/27", createdBy: "admin2",
   },
-  // 報價組示範：承穎印刷同一份企劃書回簽三項服務，依驗證項目拆成三筆案件，由不同同仁負責、各連自己的 Drive
-  // 優惠後合計只填在報價組（主案件），三筆的特惠價都是 0；分期與發票登記在主案件
+  // 報價組示範：承穎印刷三項服務包成一個 package 整合報價，拆成三筆案件，由不同同仁負責、各連自己的 Drive
+  // 各案件保留自己的原本報價（特惠價）；優惠後合計分攤成各案件的整合後報價，各自依此分期請款
   {
     ...base,
     id: "CHENGYING-ISO14064-2026-01", customerId: "c4", item: "ISO 14064-1 組織溫室氣體盤查", category: "新案", year: "2026", owner: "con1", verifier: "SGS", contractSessions: 8,
@@ -455,13 +455,13 @@ export const casesSeed: Case[] = withCollaborators([
       { time: "2026/09/28 10:30", by: "partner", action: "內容核可", stage: "內容" },
       { time: "2026/09/30 15:10", by: "exec1", action: "核價核可", stage: "核價" },
     ],
-    pricing: { coaching: tier(380000, 348000, 0), audit: tier(65000, 60000, 0) },
+    pricing: { coaching: tier(380000, 348000, 348000), audit: tier(65000, 60000, 60000) },
     milestones: { visit: "2026-09-10", proposalSent: "2026-10-02", signed: "2026-10-08", courseStart: "2026-10-20", audits: [] },
     periods: [
-      { id: "p1", n: 1, pct: 50, amount: 378500, trigger: "開課", requestedAt: "2026-10-21", requestedBy: "con1", invoiceNo: "QA-28350172", invoiceDate: "2026-10-23", invoiceKind: "電子發票" },
-      { id: "p2", n: 2, pct: 50, amount: 378500, trigger: "取證" },
+      { id: "p1", n: 1, pct: 50, amount: 174000, trigger: "開課", requestedAt: "2026-10-21", requestedBy: "con1", invoiceNo: "QA-28350172", invoiceDate: "2026-10-23", invoiceKind: "電子發票" },
+      { id: "p2", n: 2, pct: 50, amount: 174000, trigger: "取證" },
     ],
-    invoiceItem: "ISO 14064-1、ISO 16759、ISO 14001 輔導服務費", invoiceNote: "合併 3 項報價優惠",
+    invoiceItem: "ISO 14064-1 組織溫室氣體盤查輔導服務費", invoiceNote: "三項整合報價優惠",
     ownerLog: [{ time: "2026/09/15 10:00", from: "—", to: "con1", by: "admin1" }],
     createdAt: "2026/09/15", createdBy: "admin1",
   },
@@ -470,9 +470,13 @@ export const casesSeed: Case[] = withCollaborators([
     id: "CHENGYING-ISO16759-2026-01", customerId: "c4", item: "ISO 16759", category: "新案", year: "2026", owner: "con2", coOwners: ["con1"], verifier: "SGS", contractSessions: 4,
     folder: folder("承穎印刷-ISO16759-2026", [...STAFF, "con2", "con1"]),
     review: "approved",
-    pricing: { coaching: tier(300000, 274000, 0), audit: tier(45000, 40000, 0) },
+    pricing: { coaching: tier(300000, 274000, 274000), audit: tier(45000, 40000, 40000) },
     milestones: { visit: "2026-09-10", proposalSent: "2026-10-02", signed: "2026-10-08", audits: [] },
-    invoiceItem: "ISO 16759 輔導服務費",
+    periods: [
+      { id: "p1", n: 1, pct: 50, amount: 134000, trigger: "開課" },
+      { id: "p2", n: 2, pct: 50, amount: 134000, trigger: "取證" },
+    ],
+    invoiceItem: "ISO 16759 輔導服務費", invoiceNote: "三項整合報價優惠",
     ownerLog: [{ time: "2026/09/15 10:02", from: "—", to: "con2", by: "admin1" }],
     createdAt: "2026/09/15", createdBy: "admin1",
   },
@@ -481,10 +485,14 @@ export const casesSeed: Case[] = withCollaborators([
     id: "CHENGYING-ISO14001-2026-01", customerId: "c4", item: "ISO 14001", category: "新案", year: "2026", owner: "ext", verifier: "SGS", contractSessions: 5,
     folder: folder("承穎印刷-ISO14001-2026", [...STAFF, "ext"]),
     review: "approved",
-    pricing: { coaching: tier(160000, 140000, 0), audit: tier(30000, 25000, 0) },
+    pricing: { coaching: tier(160000, 140000, 140000), audit: tier(30000, 25000, 25000) },
     // 回簽日刻意留空：示範「同組 10/8・採用」
     milestones: { visit: "2026-09-10", proposalSent: "2026-10-02", courseStart: "2026-10-22", audits: [] },
-    invoiceItem: "ISO 14001 環境管理系統輔導服務費",
+    periods: [
+      { id: "p1", n: 1, pct: 50, amount: 70500, trigger: "開課", requestedAt: "2026-10-27", requestedBy: "ext" },
+      { id: "p2", n: 2, pct: 50, amount: 70500, trigger: "取證" },
+    ],
+    invoiceItem: "ISO 14001 環境管理系統輔導服務費", invoiceNote: "三項整合報價優惠",
     ownerLog: [{ time: "2026/09/15 10:04", from: "—", to: "ext", by: "admin1" }],
     createdAt: "2026/09/15", createdBy: "admin1",
   },
@@ -493,9 +501,10 @@ export const casesSeed: Case[] = withCollaborators([
 export const quoteGroupsSeed: QuoteGroup[] = [
   {
     id: "qg1",
-    mainCaseId: "CHENGYING-ISO14064-2026-01",
+    name: "承穎印刷 2026 三項整合報價",
     caseIds: ["CHENGYING-ISO14064-2026-01", "CHENGYING-ISO16759-2026-01", "CHENGYING-ISO14001-2026-01"],
     total: 757000,
+    alloc: { "CHENGYING-ISO14064-2026-01": 348000, "CHENGYING-ISO16759-2026-01": 268000, "CHENGYING-ISO14001-2026-01": 141000 },
     quoteFile: { name: "承穎印刷-企劃書-261002-signed", url: "https://drive.google.com/file/d/1CY261002qg1signed/view" },
     note: "A＋B＋C 原價 887,000，長期合作夥伴優惠價",
     createdAt: "2026/09/15",
@@ -995,7 +1004,7 @@ export const auditSeed: AuditEntry[] = [
   { id: "a15", time: "2026/10/23 16:40", actor: "fin", module: "財務", caseId: "CHENGYING-ISO14064-2026-01", target: "第 1 期發票", action: "登記發票已開立", after: "QA-28350172" },
   { id: "a7", time: "2026/10/23 11:30", actor: "partner", module: "案件", caseId: "TAIYA-仁武廠-ISO14064-2026-01", target: "審核", action: "內容核可", before: "內容審核中", after: "核價審核中" },
   { id: "a8", time: "2026/10/22 14:25", actor: "exec1", module: "案件", caseId: "JIAHE-ISO14067-2026-01", target: "審核", action: "核價退回", before: "核價審核中", after: "企劃書撰寫中" },
-  { id: "a14", time: "2026/10/21 11:05", actor: "con1", module: "財務", caseId: "CHENGYING-ISO14064-2026-01", target: "第 1 期發票", action: "申請開立", after: "未稅 $378,500" },
+  { id: "a14", time: "2026/10/21 11:05", actor: "con1", module: "財務", caseId: "CHENGYING-ISO14064-2026-01", target: "第 1 期發票", action: "申請開立", after: "未稅 $174,000" },
   { id: "a9", time: "2026/10/21 09:30", actor: "admin2", module: "客戶", target: "森茂木業", action: "新增客戶" },
   { id: "a10", time: "2026/10/15 15:20", actor: "admin1", module: "案件", caseId: "LVNENG-ISCCPLUS-2026-01", target: "里程碑", action: "登記回簽日", before: "—", after: "2026/10/15" },
   { id: "a11", time: "2026/10/14 18:02", actor: "con1", module: "案件", caseId: "HONGSHUO-ISO9001-2026-01", target: "里程碑", action: "採用行事曆候選日期：稽核日", after: "2026/10/14" },

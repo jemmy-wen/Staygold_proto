@@ -113,9 +113,9 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
                       變更負責人
                     </MenuItem>
                   )}
-                  {!qg && s.canEditCase(c.id) && (
+                  {!qg && s.perms.casesEdit && (
                     <MenuItem icon={<Layers />} onClick={() => (setJoining(true), close())}>
-                      與其他案件同一份報價…
+                      加入報價組…
                     </MenuItem>
                   )}
                   {s.perms.casesCreate && !renewal && (
@@ -136,7 +136,7 @@ export function CaseDetail({ id, tab: initial }: { id: string; tab?: string }) {
           </div>
         </div>
 
-        <QuoteGroupBar c={c} onJoin={() => setJoining(true)} />
+        <QuoteGroupBar c={c} />
 
         <div className={cn(qg ? "mt-4" : "mt-6")}>
           <ProgressPanel
