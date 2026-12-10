@@ -11,6 +11,16 @@ type Store = ReturnType<typeof useStore>;
 // 報價組的金額與備註（備註常寫原價、折扣）：有財務金額或核價權限才看得到；外部顧問與一般成員看不到
 export const seeQuoteMoney = (s: Store) => s.perms.financeAmounts || s.perms.reviewPrice;
 
+// 移出、解散會改變報價，只有看得到金額的人能處理；其他人點了提示原因
+const guardMoney = (s: Store) => {
+  if (seeQuoteMoney(s)) return true;
+  s.toast(`移出或解散${QUOTE_GROUP_LABEL}會改變報價，需由有核價或財務權限的人處理`, "info");
+  return false;
+};
+
+// 已開立或已申請開立的金額（依整合後報價開出去的部分）
+const billedOf = (c: Case) => c.periods.filter((p) => p.invoiceNo || p.requestedAt).reduce((n, p) => n + p.amount, 0);
+
 // 報價組標籤：案件列表、看板、客戶頁共用；細邊框＋文字，不用色塊
 export function QuoteTag({ g, className }: { g: QuoteGroup; className?: string }) {
   return (
@@ -27,6 +37,8 @@ export function QuoteGroupBar({ c }: { c: Case }) {
   const s = useStore();
   const g = s.quoteOf(c);
   const [editing, setEditing] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [dissolving, setDissolving] = useState(false);
   if (!g) return null;
   const can = s.perms.casesEdit;
   const others = membersOf(g, s.cases).filter((x) => x.id !== c.id);
@@ -67,17 +79,19 @@ export function QuoteGroupBar({ c }: { c: Case }) {
               <MenuItem onClick={() => (setEditing(true), close())}>編輯{QUOTE_GROUP_LABEL}</MenuItem>
               <MenuItem onClick={() => (s.go({ page: "cases", filter: { ids: g.caseIds, label: g.name } }), close())}>在案件列表查看</MenuItem>
               <div className="my-1 h-px bg-ink-100" />
-              <MenuItem danger onClick={() => (s.leaveQuote(c.id), close())}>
-                本案移出{QUOTE_GROUP_LABEL}
+              <MenuItem danger onClick={() => (guardMoney(s) && setLeaving(true), close())} hint={seeQuoteMoney(s) ? undefined : "需核價權限"}>
+                本案移出{QUOTE_GROUP_LABEL}…
               </MenuItem>
-              <MenuItem danger onClick={() => (s.removeQuote(g.id), close())}>
-                解散{QUOTE_GROUP_LABEL}
+              <MenuItem danger onClick={() => (guardMoney(s) && setDissolving(true), close())} hint={seeQuoteMoney(s) ? undefined : "需核價權限"}>
+                解散{QUOTE_GROUP_LABEL}…
               </MenuItem>
             </>
           )}
         </Popover>
       )}
       {editing && <QuoteGroupModal group={g} onClose={() => setEditing(false)} />}
+      {leaving && <QuoteLeaveModal g={g} caseId={c.id} onClose={() => setLeaving(false)} />}
+      {dissolving && <QuoteDissolveModal g={g} onClose={() => setDissolving(false)} />}
     </div>
   );
 }
@@ -254,9 +268,15 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
   const allocSum = members.reduce((n, c) => n + (alloc[c.id] ?? 0), 0);
   const gap = total - allocSum;
   const realloc = (t: number, list: Case[]) => setAlloc(proportionalAlloc(t, list));
+  // 原本就在組內的案件不能在這裡直接拿掉：移出要依新報價單重設合計，改走「移出報價組」
+  const [leaveId, setLeaveId] = useState<string | null>(null);
   const toggle = (id: string) => {
     const c = byId(id);
     if (!c) return;
+    if (group?.caseIds.includes(id)) {
+      if (guardMoney(s)) setLeaveId(id);
+      return;
+    }
     if (ids.includes(id)) {
       const nextIds = ids.filter((x) => x !== id);
       const t = Math.max(0, total - (alloc[id] ?? 0));
@@ -276,13 +296,14 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
     if (!manual) realloc(v, members);
   };
 
+  if (leaveId && group) return <QuoteLeaveModal g={group} caseId={leaveId} onClose={onClose} />;
+
   const save = () => {
     const u = url.trim();
     const data = { name: name.trim(), caseIds: ids, total, alloc, note: note.trim() || undefined, quoteFile: u ? { url: u, name: fileName.trim() || "報價單" } : undefined };
     if (group) {
       const added = ids.filter((x) => !group.caseIds.includes(x));
-      const removed = group.caseIds.filter((x) => !ids.includes(x));
-      const parts = [added.length && `加入 ${added.length} 筆`, removed.length && `移出 ${removed.length} 筆`, total !== group.total && `合計 ${money(group.total)} → ${money(total)}`].filter(Boolean).join("；");
+      const parts = [added.length && `加入 ${added.length} 筆`, total !== group.total && `合計 ${money(group.total)} → ${money(total)}`].filter(Boolean).join("；");
       s.updateQuote(group.id, data, QUOTE_GROUP_LABEL, group.name, parts || data.name);
     } else s.createQuote(data);
     onClose();
@@ -349,7 +370,7 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
                       </td>
                     )}
                     <td className="border-b border-ink-100 pr-2 text-right">
-                      <button onClick={() => toggle(c.id)} className="rounded p-1 text-ink-400 hover:bg-ink-100 hover:text-ink-800" aria-label="移出">
+                      <button onClick={() => toggle(c.id)} title={group?.caseIds.includes(c.id) ? "移出報價組（需依新報價單重設合計）" : "取消勾選"} className="rounded p-1 text-ink-400 hover:bg-ink-100 hover:text-ink-800" aria-label="移出">
                         <X className="size-3.5" />
                       </button>
                     </td>
@@ -475,3 +496,265 @@ function CasePicker({ selected, groupId, onToggle }: { selected: string[]; group
     </div>
   );
 }
+
+// 金額輸入框（報價組視窗共用）
+function MoneyInput({ value, onChange, strong, placeholder }: { value: number | ""; onChange: (v: number | "") => void; strong?: boolean; placeholder?: string }) {
+  return (
+    <input
+      type="number"
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value) || 0)}
+      className={cn("h-8 w-32 rounded-md border px-2 text-right tabular-nums outline-none focus:border-brand-400", strong ? "border-ink-300 font-semibold" : "border-ink-200")}
+    />
+  );
+}
+
+// 一列「條件」：達成顯示實心圓點，未達成顯示空心圓點；不用色塊
+function Check({ ok, children }: { ok: boolean; children: React.ReactNode }) {
+  return (
+    <li className={cn("flex items-center gap-2", ok ? "text-ink-600" : "text-ink-500")}>
+      <span className={cn("size-1.5 shrink-0 rounded-full", ok ? "bg-brand-500" : "border border-ink-400")} />
+      {children}
+    </li>
+  );
+}
+
+// 移出報價組：報價單是唯一依據，系統不自動扣金額
+// 必須：填新的優惠後合計（不預填）、整合後報價分攤到剛好等於合計、寫原因；報價單連結預帶原本的，可沿用
+// 移出後只剩 1 筆時不成組，改走解散
+export function QuoteLeaveModal({ g, caseId, onClose }: { g: QuoteGroup; caseId: string; onClose: () => void }) {
+  const s = useStore();
+  const leaving = s.cases.find((c) => c.id === caseId)!;
+  const rest = membersOf(g, s.cases).filter((c) => c.id !== caseId);
+  const [total, setTotal] = useState<number | "">("");
+  const [alloc, setAlloc] = useState<Record<string, number | "">>({});
+  const [manual, setManual] = useState(false);
+  const [url, setUrl] = useState(g.quoteFile?.url ?? "");
+  const [fileName, setFileName] = useState(g.quoteFile?.name ?? "");
+  const [reason, setReason] = useState("");
+  const [dissolve, setDissolve] = useState(false);
+  if (dissolve) return <QuoteDissolveModal g={g} onClose={onClose} />;
+
+  const before = integratedOf(leaving, [g], s.cases);
+  const billed = billedOf(leaving);
+  const allocSum = rest.reduce((n, c) => n + (Number(alloc[c.id]) || 0), 0);
+  const tot = Number(total) || 0;
+  const u = url.trim();
+  const ok = { total: tot > 0, alloc: tot > 0 && rest.every((c) => alloc[c.id] !== "" && alloc[c.id] !== undefined) && allocSum === tot, reason: !!reason.trim() };
+  const ready = ok.total && ok.alloc && ok.reason;
+  const setTotalInput = (v: number | "") => {
+    setTotal(v);
+    if (!manual) setAlloc(v === "" ? {} : proportionalAlloc(v, rest));
+  };
+  const save = () => {
+    s.leaveQuote(caseId, { total: tot, alloc: Object.fromEntries(rest.map((c) => [c.id, Number(alloc[c.id]) || 0])), quoteFile: u ? { url: u, name: fileName.trim() || "報價單" } : undefined, reason: reason.trim() });
+    onClose();
+  };
+
+  if (rest.length < 2)
+    return (
+      <Modal
+        open
+        onClose={onClose}
+        width={480}
+        title={`移出${QUOTE_GROUP_LABEL}`}
+        desc={`「${g.name}」只有 ${g.caseIds.length} 筆案件`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => setDissolve(true)}>
+              改為解散{QUOTE_GROUP_LABEL}…
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-ink-700">移出 {caseLabelOf(s, leaving)} 後只剩 1 筆案件，無法成為報價組。要移出的話，請改為解散整個報價組，兩筆案件都改回各自的原本報價。</p>
+      </Modal>
+    );
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width={640}
+      title={`移出${QUOTE_GROUP_LABEL}`}
+      desc={`把 ${caseLabelOf(s, leaving)} 移出「${g.name}」。報價單是唯一依據：剩下的案件要依報價單重新設定合計，系統不會直接扣掉金額`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="danger" disabled={!ready} onClick={save}>
+            確認移出
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4 text-[13px]">
+        <div className="rounded-lg border border-ink-200 px-3 py-2.5">
+          <p className="font-medium text-ink-900">移出的案件</p>
+          <p className="mt-1 text-ink-600">
+            {caseLabelOf(s, leaving)}：整合後報價 <span className="tabular-nums">{money(before)}</span> → 改回原本報價 <span className="tabular-nums font-medium text-ink-900">{money(origOf(leaving))}</span>
+          </p>
+          {billed > 0 && <p className="mt-1 text-amber-700">本案已開立或申請開立 {money(billed)}（依整合後報價），移出後請到財務分頁調整分期</p>}
+        </div>
+
+        <div className="overflow-hidden rounded-lg border border-ink-200">
+          <table className="w-full border-separate border-spacing-0">
+            <thead>
+              <tr className="bg-ink-25 text-[12px] text-ink-500">
+                <th className="border-b border-ink-200 px-3 py-2 text-left font-medium">留在報價組的案件</th>
+                <th className="border-b border-ink-200 px-3 py-2 text-right font-medium">原本報價</th>
+                <th className="border-b border-ink-200 px-3 py-2 text-right font-medium">目前整合後</th>
+                <th className="border-b border-ink-200 px-3 py-2 text-right font-medium">新的整合後報價</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rest.map((c) => (
+                <tr key={c.id}>
+                  <td className="border-b border-ink-100 px-3 py-1.5">
+                    <span className="block text-ink-900">{caseLabelOf(s, c)}</span>
+                    <span className="block font-mono text-[11px] text-ink-400">{c.id}</span>
+                  </td>
+                  <td className="border-b border-ink-100 px-3 py-1.5 text-right tabular-nums text-ink-500">{money(origOf(c))}</td>
+                  <td className="border-b border-ink-100 px-3 py-1.5 text-right tabular-nums text-ink-400 line-through decoration-ink-300">{money(integratedOf(c, [g], s.cases))}</td>
+                  <td className="border-b border-ink-100 px-3 py-1.5 text-right">
+                    <MoneyInput value={alloc[c.id] ?? ""} onChange={(v) => (setManual(true), setAlloc({ ...alloc, [c.id]: v }))} />
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td className="px-3 py-2 font-semibold text-ink-900">新的優惠後合計（未稅）</td>
+                <td className="px-3 text-right tabular-nums text-ink-500">{money(rest.reduce((n, c) => n + origOf(c), 0))}</td>
+                <td className="px-3 text-right tabular-nums text-ink-400 line-through decoration-ink-300">{money(g.total)}</td>
+                <td className="px-3 py-2 text-right">
+                  <MoneyInput value={total} onChange={setTotalInput} strong placeholder="依新報價單填" />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div className="flex items-center gap-3 border-t border-ink-100 px-3 py-2 text-[12.5px]">
+            {tot > 0 && allocSum !== tot ? (
+              <span className="text-amber-700">
+                整合後報價加總 {money(allocSum)}，與合計差 {money(Math.abs(tot - allocSum))}，要分到剛好相符才能移出
+              </span>
+            ) : (
+              <span className="text-ink-500">合計請照報價單填寫，不是原合計直接扣掉移出案件的金額</span>
+            )}
+            {tot > 0 && (
+              <button onClick={() => (setManual(false), setAlloc(proportionalAlloc(tot, rest)))} className="ml-auto shrink-0 font-medium text-brand-700 hover:underline">
+                依原本報價比例分攤
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="報價單連結" hint="可沿用原本的連結，有新版再換">
+            <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://drive.google.com/file/d/…" />
+          </Field>
+          <Field label="顯示名稱">
+            <Input value={fileName} onChange={(e) => setFileName(e.target.value)} placeholder="例：承穎印刷-企劃書-261120-v2" />
+          </Field>
+        </div>
+        <Field label="移出原因" required hint="會寫進異動紀錄">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例：客戶取消 ISO 14001，其餘兩項重新報價" />
+        </Field>
+
+        <ul className="space-y-1 text-[12.5px]">
+          <Check ok={ok.total}>已填新的優惠後合計</Check>
+          <Check ok={ok.alloc}>整合後報價加總等於合計</Check>
+          <Check ok={ok.reason}>已填移出原因</Check>
+        </ul>
+      </div>
+    </Modal>
+  );
+}
+
+// 解散報價組：所有案件改回各自的原本報價
+// 必須：寫原因、輸入報價組名稱確認；有案件已開立發票時，另外勾選確認會自行調整分期
+export function QuoteDissolveModal({ g, onClose }: { g: QuoteGroup; onClose: () => void }) {
+  const s = useStore();
+  const members = membersOf(g, s.cases);
+  const [reason, setReason] = useState("");
+  const [typed, setTyped] = useState("");
+  const [ack, setAck] = useState(false);
+  const billedAny = members.some((c) => billedOf(c) > 0);
+  const origSum = members.reduce((n, c) => n + origOf(c), 0);
+  const ready = !!reason.trim() && typed.trim() === g.name && (!billedAny || ack);
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width={620}
+      title={`解散${QUOTE_GROUP_LABEL}`}
+      desc={`「${g.name}」的 ${members.length} 筆案件都會保留，但合約總額改回各自的原本報價，整合報價的優惠不再適用`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="danger" disabled={!ready} onClick={() => (s.removeQuote(g.id, reason.trim()), onClose())}>
+            確認解散
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4 text-[13px]">
+        <div className="overflow-hidden rounded-lg border border-ink-200">
+          <table className="w-full border-separate border-spacing-0">
+            <thead>
+              <tr className="bg-ink-25 text-[12px] text-ink-500">
+                <th className="border-b border-ink-200 px-3 py-2 text-left font-medium">案件</th>
+                <th className="border-b border-ink-200 px-3 py-2 text-right font-medium">整合後報價</th>
+                <th className="border-b border-ink-200 px-3 py-2 text-right font-medium">解散後（原本報價）</th>
+                <th className="border-b border-ink-200 whitespace-nowrap px-3 py-2 text-right font-medium">已開立／申請</th>
+              </tr>
+            </thead>
+            <tbody>
+              {members.map((c) => {
+                const billed = billedOf(c);
+                return (
+                  <tr key={c.id}>
+                    <td className="border-b border-ink-100 px-3 py-1.5">
+                      <span className="block text-ink-900">{caseLabelOf(s, c)}</span>
+                      <span className="block font-mono text-[11px] text-ink-400">{c.id}</span>
+                    </td>
+                    <td className="border-b border-ink-100 px-3 py-1.5 text-right tabular-nums text-ink-400 line-through decoration-ink-300">{money(integratedOf(c, [g], s.cases))}</td>
+                    <td className="border-b border-ink-100 px-3 py-1.5 text-right font-medium tabular-nums text-ink-900">{money(origOf(c))}</td>
+                    <td className={cn("border-b border-ink-100 px-3 py-1.5 text-right tabular-nums", billed ? "text-amber-700" : "text-ink-400")}>{billed ? money(billed) : "—"}</td>
+                  </tr>
+                );
+              })}
+              <tr>
+                <td className="px-3 py-2 font-semibold text-ink-900">合計（未稅）</td>
+                <td className="px-3 text-right tabular-nums text-ink-400 line-through decoration-ink-300">{money(g.total)}</td>
+                <td className="px-3 text-right font-semibold tabular-nums text-ink-900">{money(origSum)}</td>
+                <td />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        {billedAny && (
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200 px-3 py-2.5 text-amber-800">
+            <span className="mt-0.5">
+              <Checkbox checked={ack} onChange={setAck} />
+            </span>
+            <span>有案件已依整合後報價開立或申請開立發票。解散後分期金額不會自動改，我會到各案件的財務分頁調整，並和財務確認發票怎麼處理</span>
+          </label>
+        )}
+        <Field label="解散原因" required hint="會寫進異動紀錄">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例：客戶改為分開簽約" />
+        </Field>
+        <Field label={<>輸入報價組名稱「{g.name}」確認</>} required>
+          <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={g.name} />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+const caseLabelOf = (s: Store, c: Case) => `${s.customerOf(c).short}${c.site ? ` ${c.site}` : ""}・${c.item}`;

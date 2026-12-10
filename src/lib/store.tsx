@@ -394,36 +394,27 @@ function useStoreValue() {
         { module: "案件", caseId: g.caseIds[0], refId: g.id, target: QUOTE_GROUP_LABEL, action: `修改${what}`, before: before || "—", after: after || "清除" },
       );
     },
-    // 移出報價組：合計扣掉這筆的整合後報價，其他案件的分攤不變；最後一筆移出時解散報價組
-    leaveQuote: (caseId: string) => {
+    // 移出報價組：報價單是唯一依據，金額不能直接扣掉，要由使用者填新的優惠後合計、分攤與新版報價單
+    // 移出後剩不到 2 筆時不能用這個動作，要走解散
+    leaveQuote: (caseId: string, next: { total: number; alloc: Record<string, number>; quoteFile: QuoteGroup["quoteFile"]; reason: string }) => {
       const g = groupOf(state.quoteGroups, caseId);
       if (!g) return;
-      const own = integratedOf(state.cases.find((c) => c.id === caseId)!, [g], state.cases);
       const rest = g.caseIds.filter((id) => id !== caseId);
-      const total = Math.max(0, g.total - own);
+      if (rest.length < 2) return;
       quoteChange(
-        (s) => ({
-          ...s,
-          quoteGroups: rest.length
-            ? s.quoteGroups.map((x) => {
-                if (x.id !== g.id) return x;
-                const { [caseId]: _drop, ...alloc } = x.alloc;
-                return { ...x, caseIds: rest, total, alloc };
-              })
-            : s.quoteGroups.filter((x) => x.id !== g.id),
-        }),
-        rest.length ? `已將 ${caseLabel(caseId)} 移出「${g.name}」，合計改為 ${money(total)}` : `已解散${QUOTE_GROUP_LABEL}「${g.name}」`,
-        { module: "案件", caseId, refId: g.id, target: QUOTE_GROUP_LABEL, action: rest.length ? "移出報價組" : "解散報價組", before: `${g.name}・${money(g.total)}`, after: rest.length ? money(total) : undefined },
+        (s) => ({ ...s, quoteGroups: s.quoteGroups.map((x) => (x.id === g.id ? { ...x, caseIds: rest, total: next.total, alloc: next.alloc, quoteFile: next.quoteFile } : x)) }),
+        `已將 ${caseLabel(caseId)} 移出「${g.name}」，合計依新報價單改為 ${money(next.total)}`,
+        { module: "案件", caseId, refId: g.id, target: QUOTE_GROUP_LABEL, action: "移出報價組", before: `${g.name}・${money(g.total)}`, after: `${money(next.total)}・${next.quoteFile?.name ?? ""}・原因：${next.reason}` },
       );
     },
-    // 解散報價組：成員案件都保留，合約總額改回各自的原本報價
-    removeQuote: (groupId: string) => {
+    // 解散報價組：成員案件都保留，合約總額改回各自的原本報價；必須寫原因
+    removeQuote: (groupId: string, reason: string) => {
       const g = state.quoteGroups.find((x) => x.id === groupId);
       if (!g) return;
       quoteChange(
         (s) => ({ ...s, quoteGroups: s.quoteGroups.filter((x) => x.id !== groupId) }),
         `已解散${QUOTE_GROUP_LABEL}「${g.name}」，${g.caseIds.length} 筆案件改回各自的原本報價`,
-        { module: "案件", caseId: g.caseIds[0], refId: g.id, target: QUOTE_GROUP_LABEL, action: "解散報價組", before: g.name },
+        { module: "案件", caseId: g.caseIds[0], refId: g.id, target: QUOTE_GROUP_LABEL, action: "解散報價組", before: `${g.name}・${money(g.total)}`, after: `原因：${reason}` },
       );
     },
     // 套用到同組：把企劃書送出日或回簽日寫到指定的同組案件（只寫空白、自己可編輯的案件）
