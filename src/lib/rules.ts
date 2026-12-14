@@ -1,5 +1,6 @@
 import type { CalEvent, Case, Customer, EmailThread, Member, NotifHit, QuoteGroup, Recipient, Settings, Travel } from "./types";
 import { effectivePerms } from "./perms";
+import { billsOf, mergedOf, withCustomer } from "./quote";
 import { STATUSES, TODAY, caseStatus, missingInvoice, daysSince, daysUntil, fmtDate, money, periodState, toDate } from "./utils";
 
 export const sessionsOf = (c: Case, events: CalEvent[]) =>
@@ -28,7 +29,8 @@ export function computeNotifications(ctx: Ctx): NotifHit[] {
     const status = caseStatus(c, settings);
     const m = c.milestones;
     const base = { caseId: c.id, memberId: c.owner, members: [c.owner, ...c.coOwners], goto: "case" as const };
-    // 報價組成員地位相同，通知照各案件自己的狀態發
+    // 報價組成員地位相同，進度通知照各案件自己的狀態發；合併請款的發票與收款通知在下方整組發一則
+    const merged = mergedOf(quoteGroups, c.id);
     const head = label(c);
     const tail = "";
     if (status === "內容審核中")
@@ -47,10 +49,10 @@ export function computeNotifications(ctx: Ctx): NotifHit[] {
       out.push({ ...base, key: `sess:${c.id}`, type: "堂數不符", group: "案件進度", title: `${label(c)} 行事曆 ${sessions} 堂，合約 ${c.contractSessions} 堂`, desc: "行事曆已排堂數超過合約堂數，若為追加課程請確認是否需補簽或調整請款。", recipients: ["owner"], email: false, done: "堂數一致", tab: "schedule" });
 
     // 發票由負責人申請後才通知財務；系統不依開課、取證自動觸發（10/29 會議）
-    if (missingInvoice(c, status)) {
+    if (!merged && missingInvoice(c, status)) {
       out.push({ ...base, key: `noinv:${c.id}`, type: "尚未申請發票", group: "發票與請款", title: `${head} 目前為「${status}」，尚未申請任何一期發票`, desc: "案件已進入輔導階段，但還沒有申請過發票。請確認是否該申請第一期，或與財務確認收款安排。", recipients: ["owner", "finance"], email: false, done: "申請任一期發票", tab: "finance" });
     }
-    for (const p of c.periods) {
+    for (const p of merged ? [] : c.periods) {
       const st = periodState(p, settings.payDays);
       if (st.invoice === "待開立" && !p.addedByFinance) {
         const by = members.find((x) => x.id === p.requestedBy);
@@ -72,6 +74,26 @@ export function computeNotifications(ctx: Ctx): NotifHit[] {
         else
           out.push({ ...base, key: `renew1:${c.id}`, type: "續證準備", group: "證書到期與續證", title: `${label(c)} 證書 ${left} 天後到期`, desc: `到期日 ${fmtDate(m.certExpiry)}，案件已進入續證期，請開始準備續證。`, recipients: ["owner", "admin"], email: true, done: "已建立續證案件" });
       }
+    }
+  }
+
+  // 合併請款的報價組：一組一期一則，所有案件的負責人與協作者都算相關人
+  for (const b of billsOf(cases, quoteGroups, cases)) {
+    if (!b.g) continue;
+    const owners = [...new Set(b.cases.map((c) => c.owner))];
+    const name = `「${withCustomer(customers.find((x) => x.id === b.customerId)?.short ?? "", b.g.name)}」`;
+    const base = { caseId: b.c.id, caseIds: b.cases.map((c) => c.id), memberId: b.c.owner, owners, members: [...new Set(b.cases.flatMap((c) => [c.owner, ...c.coOwners]))] };
+    const started = b.cases.find((c) => missingInvoice({ ...c, periods: b.periods }, statusOf(c)));
+    if (started)
+      out.push({ ...base, key: `noinv:${b.key}`, type: "尚未申請發票", group: "發票與請款", title: `${name} 已有案件「${statusOf(started)}」，尚未申請任何一期發票`, desc: "報價組合併請款，整組申請一次即可。請確認是否該申請第一期，或與財務確認收款安排。", recipients: ["owner", "finance"], email: false, done: "申請任一期發票", goto: "case", tab: "finance" });
+    for (const p of b.periods) {
+      const st = periodState(p, settings.payDays);
+      if (st.invoice === "待開立" && !p.addedByFinance) {
+        const by = members.find((x) => x.id === p.requestedBy);
+        out.push({ ...base, key: `inv:${b.key}:${p.id}`, type: "發票開立申請", group: "發票與請款", title: `${name} 申請開立第 ${p.n} 期發票`, desc: `${by?.nickname ?? by?.name ?? "負責人"} 於 ${fmtDate(p.requestedAt)} 申請，${b.cases.length} 筆案件合併開立，本期未稅 ${money(p.amount)}${p.requestNote ? `。備註：${p.requestNote}` : "。"}`, recipients: ["finance", "admin"], email: true, done: "登記發票已開立", goto: "finance" });
+      }
+      if (st.pay === "待收款" && st.overdue > 0)
+        out.push({ ...base, key: `due:${b.key}:${p.id}`, type: "收款逾期", group: "發票與請款", title: `${name} 第 ${p.n} 期超過約定付款日 ${st.overdue} 天未收款`, desc: `發票 ${p.invoiceNo} 於 ${fmtDate(p.invoiceDate)} 開立，約定付款日 ${fmtDate(st.due)}。`, recipients: ["finance", "exec"], email: false, done: "登記已收款", goto: "finance" });
     }
   }
 
@@ -113,7 +135,7 @@ export function matchesRecipient(r: Recipient, member: Member, memberId?: string
 }
 
 export function isRecipient(hit: NotifHit, me: Member) {
-  return hit.recipients.some((r) => matchesRecipient(r, me, hit.memberId, hit.members));
+  return hit.recipients.some((r) => matchesRecipient(r, me, hit.memberId, hit.members) || (r === "owner" && !!hit.owners?.includes(me.id)));
 }
 
 export type Candidate = { date: string; event: CalEvent };

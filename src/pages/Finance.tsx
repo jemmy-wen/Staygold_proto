@@ -2,16 +2,17 @@ import { useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { CheckCircle2, CircleAlert, Download, FileSpreadsheet, Plus, Receipt, Users } from "lucide-react";
 import { useStore } from "../lib/store";
-import type { Case, Payable, Period } from "../lib/types";
+import type { Payable, Period } from "../lib/types";
 import { TODAY, openParam, agingBucket, dueDateOf, cn, fmtDate, money, periodState, triggerLabel, uid, withTax } from "../lib/utils";
-import { QUOTE_GROUP_LABEL } from "../lib/quote";
+import { QUOTE_GROUP_LABEL, withCustomer, type Bill } from "../lib/quote";
 import { Avatar, Badge, Button, Checkbox, Empty, Field, Input, Modal, PageHeader, SearchInput, Segmented, Select, StatGroup, StatusPill, Tabs, ease, td, th } from "../components/ui";
-import { InvoiceModal, InvoicePill, PayPill, RequestCell, savePeriodChanges } from "../components/finance";
+import { InvoiceModal, InvoicePill, OnlyCaseNote, PayPill, RequestCell, billName, billRef, savePeriodChanges } from "../components/finance";
 import { GridCell, useGridDraft, type Change, type Grid } from "../components/grid";
 import { ActivityButton } from "../components/Activity";
 import { FilterChips, FilterMenu, Toolbar, pass, useFacets, type Facet } from "../components/filters";
 
-type Row = { c: Case; p: Period; st: ReturnType<typeof periodState> };
+// 一列＝一個請款單位的一期；合併請款的報價組整組算一個單位
+type Row = { b: Bill; p: Period; st: ReturnType<typeof periodState> };
 
 export function FinanceCenter({ tab: initial }: { tab?: string }) {
   const s = useStore();
@@ -20,7 +21,7 @@ export function FinanceCenter({ tab: initial }: { tab?: string }) {
   const [newInvoice, setNewInvoice] = useState<{ caseId?: string } | null>(null);
   const [newPayable, setNewPayable] = useState(false);
   const canAddInvoice = s.perms.financeRecord || s.perms.casesEdit;
-  const rows: Row[] = useMemo(() => s.cases.flatMap((c) => c.periods.map((p) => ({ c, p, st: periodState(p, s.settings.payDays) }))), [s.cases, s.settings.payDays]);
+  const rows: Row[] = useMemo(() => s.bills.flatMap((b) => b.periods.map((p) => ({ b, p, st: periodState(p, s.settings.payDays) }))), [s.bills, s.settings.payDays]);
   const todo = rows.filter((r) => r.st.invoice === "待開立");
   const ar = rows.filter((r) => r.st.pay === "待收款");
   const overdue = ar.filter((r) => r.st.overdue > 0);
@@ -90,7 +91,7 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
   const s = useStore();
   const [inv, setInv] = useState<Row | null>(null);
   // 進入輔導中以後仍未申請任何一期的案件：系統不代為申請，由財務判斷是否直接新增發票
-  const missing = s.cases.filter((c) => s.missingInvoice(c));
+  const missing = s.bills.filter((b) => b.cases.some((c) => s.missingInvoice(c)));
   const groups = [
     { title: "待開立", list: [...rows].sort((a, b) => (a.p.requestedAt ?? "").localeCompare(b.p.requestedAt ?? "")) },
   ];
@@ -106,22 +107,22 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
             </p>
             <div className="glass-card overflow-hidden rounded-xl">
               {g.list.map((r) => {
-                const cu = s.customerOf(r.c);
+                const cu = s.billCustomer(r.b);
                 const ready = !!cu.invoiceTitle && !!cu.taxId && !!cu.invoiceAddress;
                 const by = s.memberOf(r.p.requestedBy);
                 return (
-                  <div key={r.c.id + r.p.id} className="flex items-center gap-4 border-b border-ink-100 px-5 py-3.5 last:border-b-0">
+                  <div key={r.b.key + r.p.id} className="flex items-center gap-4 border-b border-ink-100 px-5 py-3.5 last:border-b-0">
                     <div className="min-w-0 flex-1">
                       <p className="text-[13.5px] font-medium text-ink-900">
-                        {cu.short}
-                        {r.c.site ? ` ${r.c.site}` : ""} {r.c.item}・第 {r.p.n} 期（{r.p.pct}%）
-                        <QuoteNote c={r.c} />
+                        {r.b.g ? withCustomer(cu.short, r.b.item) : `${cu.short}${r.b.c.site ? ` ${r.b.c.site}` : ""} ${r.b.item}`}・第 {r.p.n} 期（{r.p.pct}%）
+                        <QuoteNote b={r.b} />
+                        <OnlyCaseNote b={r.b} p={r.p} />
                       </p>
                       <p className="mt-0.5 text-[12px] text-ink-500">
-                        <button onClick={() => s.go({ page: "case", id: r.c.id, tab: "finance" })} className="font-mono hover:text-ink-800 hover:underline">
-                          {r.c.id}
+                        <button onClick={() => s.go({ page: "case", id: r.b.c.id, tab: "finance" })} className={cn("hover:text-ink-800 hover:underline", !r.b.g && "font-mono")}>
+                          {r.b.g ? r.b.cases.map((c) => c.item).join("、") : r.b.key}
                         </button>
-                        ・{by?.nickname ?? by?.name} 於 {fmtDate(r.p.requestedAt)} {r.p.addedByFinance ? "新增" : "申請"}・品名「{r.c.invoiceItem}」
+                        ・{by?.nickname ?? by?.name} 於 {fmtDate(r.p.requestedAt)} {r.p.addedByFinance ? "新增" : "申請"}・品名「{r.b.invoiceItem}」
                       </p>
                       {r.p.requestNote && <p className="mt-1 text-[12px] text-ink-700">備註：{r.p.requestNote}</p>}
                     </div>
@@ -152,27 +153,27 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
         <div>
           <p className="mb-2 text-[12.5px] font-medium text-ink-500">已進入輔導階段、尚未申請任何一期・{missing.length} 件</p>
           <div className="glass-card overflow-hidden rounded-xl">
-            {missing.map((c) => {
-              const cu = s.customerOf(c);
-              const owner = s.memberOf(c.owner);
+            {missing.map((b) => {
+              const cu = s.billCustomer(b);
+              const c = b.cases.find((x) => s.missingInvoice(x)) ?? b.c;
+              const owners = [...new Set(b.cases.map((x) => x.owner))].map((id) => s.memberOf(id)).map((m) => m?.nickname ?? m?.name);
               return (
-                <div key={c.id} className="flex items-center gap-4 border-b border-ink-100 px-5 py-3 last:border-b-0">
+                <div key={b.key} className="flex items-center gap-4 border-b border-ink-100 px-5 py-3 last:border-b-0">
                   <div className="min-w-0 flex-1">
                     <p className="text-[13px] text-ink-900">
-                      {cu.short}
-                      {c.site ? ` ${c.site}` : ""} {c.item}
-                      <QuoteNote c={c} />
+                      {b.g ? withCustomer(cu.short, b.item) : `${cu.short}${c.site ? ` ${c.site}` : ""} ${b.item}`}
+                      <QuoteNote b={b} />
                     </p>
                     <p className="mt-0.5 text-[12px] text-ink-500">
-                      <button onClick={() => s.go({ page: "case", id: c.id, tab: "finance" })} className="font-mono hover:text-ink-800 hover:underline">
-                        {c.id}
+                      <button onClick={() => s.go({ page: "case", id: c.id, tab: "finance" })} className={cn("hover:text-ink-800 hover:underline", !b.g && "font-mono")}>
+                        {b.g ? b.cases.map((x) => x.item).join("、") : c.id}
                       </button>
-                      ・負責人 {owner?.nickname ?? owner?.name}
+                      ・負責人 {owners.join("、")}
                     </p>
                   </div>
                   <StatusPill status={s.statusOf(c)} />
                   {onNew && (
-                    <Button size="sm" variant="outline" onClick={() => onNew(c.id)}>
+                    <Button size="sm" variant="outline" onClick={() => onNew(b.key)}>
                       新增開票申請
                     </Button>
                   )}
@@ -182,15 +183,16 @@ function TodoList({ rows, onNew }: { rows: Row[]; onNew?: (caseId: string) => vo
           </div>
         </div>
       )}
-      {inv && <InvoiceModal c={inv.c} p={inv.p} onClose={() => setInv(null)} />}
+      {inv && <InvoiceModal b={inv.b} p={inv.p} onClose={() => setInv(null)} />}
     </div>
   );
 }
 
-// 報價組的案件加註報價組名稱
-function QuoteNote({ c }: { c: Case }) {
+// 合併請款加註含幾筆案件；個別請款的報價組案件加註報價組名稱
+function QuoteNote({ b }: { b: Bill }) {
   const s = useStore();
-  const g = s.quoteOf(c);
+  const g = s.quoteOf(b.c);
+  if (b.g) return <span className="ml-2 text-[11.5px] font-normal text-ink-400">{QUOTE_GROUP_LABEL}・{b.cases.length} 筆合併</span>;
   if (!g) return null;
   return <span className="ml-2 text-[11.5px] font-normal text-ink-400">{QUOTE_GROUP_LABEL}・{g.name}</span>;
 }
@@ -208,11 +210,11 @@ function BillingTable({ rows, grid }: { rows: Row[]; grid: Grid }) {
     { key: "invoice", label: "發票狀態", options: opt(["待開立", "已開立"], (r) => r.st.invoice) },
     { key: "pay", label: "請款狀態", options: opt(["待收款", "逾期", "已收款"], payOf) },
     { key: "trigger", label: "預計開票時機", options: opt(["第一堂課開課當月", "取證後", "自訂日期"], trig) },
-    { key: "customer", label: "客戶", options: [...new Set(base.map((r) => s.customerOf(r.c).short))].map((v) => ({ value: v, label: v, hint: String(base.filter((r) => s.customerOf(r.c).short === v).length) })) },
+    { key: "customer", label: "客戶", options: [...new Set(base.map((r) => s.billCustomer(r.b).short))].map((v) => ({ value: v, label: v, hint: String(base.filter((r) => s.billCustomer(r.b).short === v).length) })) },
   ];
   const list = base
-    .filter((r) => pass(f.value, "invoice", r.st.invoice) && pass(f.value, "pay", payOf(r)) && pass(f.value, "trigger", trig(r)) && pass(f.value, "customer", s.customerOf(r.c).short))
-    .filter((r) => !q || [r.c.id, s.customerOf(r.c).short, r.p.invoiceNo ?? ""].some((x) => x.toLowerCase().includes(q.toLowerCase())))
+    .filter((r) => pass(f.value, "invoice", r.st.invoice) && pass(f.value, "pay", payOf(r)) && pass(f.value, "trigger", trig(r)) && pass(f.value, "customer", s.billCustomer(r.b).short))
+    .filter((r) => !q || [r.b.g?.name ?? "", ...r.b.cases.flatMap((c) => [c.id, s.customerOf(c).short]), r.p.invoiceNo ?? ""].some((x) => x.toLowerCase().includes(q.toLowerCase())))
     .sort((a, b) => (b.p.invoiceDate ?? b.p.requestedAt ?? "").localeCompare(a.p.invoiceDate ?? a.p.requestedAt ?? ""));
   const cols: [string, number, boolean?][] = [
     ["客戶／案件", 200], ["期數", 100], ["預計開票時機", 120], ["含稅金額", 120, true], ["申請開票", 130], ["發票狀態", 110],
@@ -245,8 +247,8 @@ function BillingTable({ rows, grid }: { rows: Row[]; grid: Grid }) {
           </thead>
           <tbody>
             {list.map((r, ri) => {
-              const cu = s.customerOf(r.c);
-              const key = `${r.c.id}:${r.p.id}`;
+              const cu = s.billCustomer(r.b);
+              const key = `${r.b.key}:${r.p.id}`;
               const cell = (field: keyof typeof r.p & string, col: number, extra: Partial<Parameters<typeof GridCell>[0]> = {}) => {
                 const orig = String((field === "dueDate" ? dueDateOf(r.p, s.settings.payDays) : r.p[field]) ?? "");
                 return (
@@ -266,22 +268,24 @@ function BillingTable({ rows, grid }: { rows: Row[]; grid: Grid }) {
               return (
                 <tr key={key}>
                   <td className={cn(plain, "pl-5")}>
-                    <button onClick={() => s.go({ page: "case", id: r.c.id, tab: "finance" })} className="block w-full truncate text-left leading-tight">
+                    <button onClick={() => s.go({ page: "case", id: r.b.c.id, tab: "finance" })} title={r.b.g ? `${r.b.g.name}\n${r.b.cases.map((c) => c.item).join("、")}` : undefined} className="block w-full truncate text-left leading-tight">
                       <span className="font-medium text-ink-900 hover:underline">
                         {cu.short}
-                        {r.c.site ? ` ${r.c.site}` : ""}
+                        {!r.b.g && r.b.c.site ? ` ${r.b.c.site}` : ""}
                       </span>
-                      <span className="ml-2 font-mono text-[11.5px] text-ink-400">{r.c.id}</span>
-                      <QuoteNote c={r.c} />
+                      {!r.b.g && <span className="ml-2 font-mono text-[11.5px] text-ink-400">{r.b.key}</span>}
+                      <QuoteNote b={r.b} />
                     </button>
                   </td>
                   <td className={plain}>
-                    第 {r.p.n} 期 <span className="text-ink-400">{r.p.pct}%</span>
+                    <span title={r.p.onlyCase && `只含 ${r.p.onlyCase}`}>
+                      第 {r.p.n} 期 <span className="text-ink-400">{r.p.pct}%</span>
+                    </span>
                   </td>
                   <td className={cn(plain, "truncate text-ink-600")}>{triggerLabel(r.p)}</td>
                   <td className={cn(plain, "text-right font-medium tabular-nums")}>{money(withTax(r.p.amount))}</td>
                   <td className={plain}>
-                    <RequestCell c={r.c} p={r.p} />
+                    <RequestCell b={r.b} p={r.p} />
                   </td>
                   <td className={plain}>
                     <InvoicePill v={r.st.invoice} />
@@ -535,22 +539,24 @@ function NewPayableModal({ onClose }: { onClose: () => void }) {
 function NewInvoiceModal({ caseId: initial, request, onClose }: { caseId?: string; request?: boolean; onClose: () => void }) {
   const s = useStore();
   const can = s.perms.financeRecord;
-  const firstOpen = (id?: string) => s.cases.find((x) => x.id === id)?.periods.find((p) => !p.invoiceNo);
-  const start = initial;
+  // 以請款單位選擇：合併請款的報價組是一個選項，不會再列出組內的案件
+  const find = (key?: string) => s.bills.find((x) => x.key === key || x.cases.some((m) => m.id === key));
+  const firstOpen = (id?: string) => find(id)?.periods.find((p) => !p.invoiceNo);
+  const start = find(initial)?.key;
   const [caseId, setCaseId] = useState(start ?? "");
   const [periodId, setPeriodId] = useState(firstOpen(start)?.id ?? "new");
   const [amount, setAmount] = useState(String(firstOpen(start)?.amount ?? ""));
   const [no, setNo] = useState("");
   const [date, setDate] = useState(TODAY);
   const [kind, setKind] = useState<"電子發票" | "紙本">("電子發票");
-  const c = s.cases.find((x) => x.id === caseId);
+  const c = find(caseId);
   const target = c?.periods.find((p) => p.id === periodId);
-  const total = c ? s.totalOf(c) : 0;
-  const outOfScope = !!c && !s.visibleCases.some((x) => x.id === c.id);
+  const total = c?.total ?? 0;
+  const outOfScope = !!c && !c.cases.some((m) => s.visibleCases.some((x) => x.id === m.id));
   const n = Number(amount) || 0;
   const pct = total ? Math.round((n / total) * 100) : (target?.pct ?? 0);
   const planned = c ? c.periods.reduce((acc, p) => acc + p.amount, 0) : 0;
-  const cu = c && s.customerOf(c);
+  const cu = c && s.billCustomer(c);
   const number = no.trim();
   const pickCase = (picked: string) => {
     const id = picked;
@@ -576,16 +582,15 @@ function NewInvoiceModal({ caseId: initial, request, onClose }: { caseId?: strin
       addedByFinance: target?.requestedAt ? target.addedByFinance : true,
       ...(number ? { invoiceNo: number, invoiceDate: date, invoiceKind: kind } : {}),
     };
-    s.updateCase(c.id, (x) => ({
-      ...x,
+    s.updateBill(c, (x) => ({
       periods: target ? x.periods.map((y) => (y.id === target.id ? { ...y, ...patch } : y)) : [...x.periods, { id: uid("p"), n: label, trigger: "自訂" as const, customDate: date, ...patch }],
     }));
-    s.log({ module: "財務", caseId: c.id, target: `第 ${label} 期發票`, action: "新增發票", after: `未稅 ${money(n)}・${number || "待開立"}` });
-    s.toast(number ? `已新增 ${c.id} 第 ${label} 期發票` : `已新增 ${c.id} 第 ${label} 期，待開立`, "success", {
+    s.log({ ...billRef(c), target: `第 ${label} 期發票`, action: "新增發票", after: `未稅 ${money(n)}・${number || "待開立"}` });
+    s.toast(number ? `已新增 ${billName(c)} 第 ${label} 期發票` : `已新增 ${billName(c)} 第 ${label} 期，待開立`, "success", {
       label: "復原",
       run: () => {
-        s.updateCase(c.id, (x) => ({ ...x, periods: before }));
-        s.log({ module: "財務", caseId: c.id, target: `第 ${label} 期發票`, action: "復原新增發票" });
+        s.updateBill(c, () => ({ periods: before }));
+        s.log({ ...billRef(c), target: `第 ${label} 期發票`, action: "復原新增發票" });
       },
     });
     onClose();
@@ -609,21 +614,20 @@ function NewInvoiceModal({ caseId: initial, request, onClose }: { caseId?: strin
       }
     >
       <div className="space-y-4">
-        <Field label="案件" required>
+        <Field label="案件或報價組" required>
           <Select
             value={outOfScope ? "" : caseId}
             onChange={pickCase}
-            placeholder={outOfScope ? caseId : "搜尋案件編號或客戶"}
-            options={s.visibleCases.map((x) => {
-              const g = s.quoteOf(x);
-              return { value: x.id, label: x.id, hint: `${s.customerOf(x).short}${g ? `・${QUOTE_GROUP_LABEL}` : ""}` };
-            })}
+            placeholder={outOfScope ? caseId : "搜尋案件編號、報價組或客戶"}
+            options={s.bills
+              .filter((x) => x.cases.some((m) => s.visibleCases.some((v) => v.id === m.id)))
+              .map((x) => ({ value: x.key, label: x.g ? x.g.name : x.key, hint: `${s.billCustomer(x).short}${x.g ? `・${x.cases.length} 筆案件合併` : s.quoteOf(x.c) ? `・${QUOTE_GROUP_LABEL}` : ""}` }))}
           />
         </Field>
         {c && (
           <div className="rounded-xl border border-ink-200 bg-ink-25 px-4 py-3 text-[12.5px]">
             <div className="flex items-center justify-between">
-              <span className="text-ink-500">合約總額（未稅）</span>
+              <span className="text-ink-500">{c.g ? "報價組合計（未稅）" : "合約總額（未稅）"}</span>
               <span className="font-medium tabular-nums text-ink-900">{money(total)}</span>
             </div>
             <div className="mt-1 flex items-center justify-between">
@@ -688,22 +692,22 @@ function ExportModal({ onClose }: { onClose: () => void }) {
   const s = useStore();
   const [scope, setScope] = useState<"todo" | "all">("todo");
   const [picked, setPicked] = useState<Set<string> | null>(null);
-  const base = s.cases.filter((c) => c.periods.length && (scope === "all" || c.periods.some((p) => periodState(p, s.settings.payDays).invoice === "待開立")));
-  const sel = picked ?? new Set(base.map((c) => c.id));
-  const list = base.filter((c) => sel.has(c.id));
+  const base = s.bills.filter((c) => c.periods.length && (scope === "all" || c.periods.some((p) => periodState(p, s.settings.payDays).invoice === "待開立")));
+  const sel = picked ?? new Set(base.map((c) => c.key));
+  const list = base.filter((c) => sel.has(c.key));
   const N = Math.max(1, ...list.map((c) => c.periods.length));
-  // 報價組的案件照常各輸出一列，總費用為整合後報價，備註加註報價組名稱（格式待恆永確認）
-  const hasQuote = base.some((c) => !!s.quoteOf(c));
+  // 合併請款的報價組整組輸出一列，總費用為組合計；備註加註報價組名稱（格式待恆永確認）
+  const hasQuote = base.some((c) => !!c.g);
   const head = [
     "簡稱", "編號", "公司名稱", "統一編號", "姓名", "電話", "地址", "信箱", "輔導顧問", "驗證項目", "類別", "發票上的備註（輔導內容）", "品名", "總費用（未稅）",
     ...Array.from({ length: N }, (_, i) => [`第${i + 1}期費用`, `第${i + 1}期開立日期`, `第${i + 1}期發票號碼`, `第${i + 1}期付款日期`]).flat(),
     ...CHECKS,
     "備註",
   ];
-  const rowOf = (c: Case) => {
-    const cu = s.customerOf(c);
-    const g = s.quoteOf(c);
-
+  const rowOf = (c: Bill) => {
+    const cu = s.billCustomer(c);
+    const g = s.quoteOf(c.c);
+    const uniq = (list: string[]) => [...new Set(list.filter(Boolean))].join("、");
     const st = c.periods.map((p) => periodState(p, s.settings.payDays));
     const kind = [...c.periods].reverse().find((p) => p.invoiceKind)?.invoiceKind ?? "電子發票";
     const pending = st.some((x) => x.invoice === "待開立");
@@ -716,9 +720,9 @@ function ExportModal({ onClose }: { onClose: () => void }) {
     ];
     return [
       cu.short, cu.code, cu.name, cu.taxId, cu.contact.name, cu.contact.phone, cu.invoiceAddress || cu.address, cu.contact.email,
-      s.memberOf(c.owner)?.name ?? "",
-      c.item,
-      c.category, c.invoiceNote, c.invoiceItem, String(s.totalOf(c)),
+      uniq(c.cases.map((x) => s.memberOf(x.owner)?.name ?? "")),
+      uniq(c.cases.map((x) => x.item)),
+      uniq(c.cases.map((x) => x.category)), c.invoiceNote, c.invoiceItem, String(c.total),
       ...Array.from({ length: N }, (_, i) => {
         const p = c.periods[i];
         return p ? [String(p.amount), fmtDate(p.invoiceDate).replace("—", ""), p.invoiceNo ?? "", fmtDate(p.paidDate).replace("—", "")] : ["", "", "", ""];
@@ -773,7 +777,7 @@ function ExportModal({ onClose }: { onClose: () => void }) {
           已選 {list.length}/{base.length} 筆
         </span>
       </div>
-      {hasQuote && <p className="mb-3 text-[12.5px] text-ink-500">報價組的案件各輸出一列，總費用為整合後報價，備註欄寫報價組名稱（格式待恆永確認）</p>}
+      {hasQuote && <p className="mb-3 text-[12.5px] text-ink-500">合併請款的報價組整組輸出一列，總費用為組合計，備註欄寫報價組名稱（格式待恆永確認）</p>}
       <div className="max-h-[52vh] overflow-auto rounded-xl border border-ink-200">
         <table className="border-separate border-spacing-0 text-[12px]">
           <thead className="sticky top-0 z-10">
@@ -790,11 +794,11 @@ function ExportModal({ onClose }: { onClose: () => void }) {
           </thead>
           <tbody>
             {base.map((c) => {
-              const on = sel.has(c.id);
+              const on = sel.has(c.key);
               return (
-                <tr key={c.id} className={cn(!on && "opacity-40")}>
+                <tr key={c.key} className={cn(!on && "opacity-40")}>
                   <td className="sticky left-0 border-b border-r border-ink-100 bg-white px-3 py-2">
-                    <Checkbox checked={on} onChange={(v) => setPicked(() => { const n = new Set(sel); v ? n.add(c.id) : n.delete(c.id); return n; })} />
+                    <Checkbox checked={on} onChange={(v) => setPicked(() => { const n = new Set(sel); v ? n.add(c.key) : n.delete(c.key); return n; })} />
                   </td>
                   {rowOf(c).map((v, i) => (
                     <td key={i} className={cn("max-w-[220px] truncate whitespace-nowrap border-b border-r border-ink-100 px-3 py-2 tabular-nums", v === "✓" && "text-center font-semibold text-brand-600", !v && "text-ink-300")}>

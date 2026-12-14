@@ -30,13 +30,14 @@ import type {
   Notif,
   NotifHit,
   Payable,
+  Period,
   QuoteGroup,
   RolePreset,
   Settings,
   Travel,
 } from "./types";
 import { STAGE_DEFAULT, caseStatus, deriveStatus, fmtDate, missingInvoice, money, nowStamp, param, uid } from "./utils";
-import { QUOTE_GROUP_LABEL, contractTotalOf, groupOf, integratedOf, type GroupDateKey } from "./quote";
+import { BILLING_LABEL, QUOTE_GROUP_LABEL, absorbPeriods, billOf as billOfPure, billsOf, contractTotalOf, groupOf, integratedOf, membersOf, mergePeriods, splitPeriods, type Bill, type GroupDateKey } from "./quote";
 
 // 從總覽帶入案件列表的條件：ids 為總覽已算好的案件，label 顯示在篩選列
 export type CaseFilter = { status?: CaseStatus[]; view?: string; ids?: string[]; label?: string; layout?: CaseLayout; group?: CaseGroup };
@@ -77,10 +78,42 @@ type State = {
   quoteGroups: QuoteGroup[];
 };
 
-// 報價組異動的快照：只含報價組（成員、合計、分攤），復原時整批還原
-type QuoteSnap = QuoteGroup[];
-const snapOf = (s: State): QuoteSnap => s.quoteGroups;
-const restoreSnap = (s: State, snap: QuoteSnap): State => ({ ...s, quoteGroups: snap });
+// 報價組異動的快照：這個報價組（異動前不存在時為 undefined）與相關案件的分期；復原只還原這些，不動其他組
+type QuoteSnap = { id: string; group?: QuoteGroup; periods: Record<string, Period[]> };
+const snapOf = (s: State, id: string, caseIds: string[]): QuoteSnap => ({
+  id,
+  group: s.quoteGroups.find((g) => g.id === id),
+  periods: Object.fromEntries(s.cases.filter((c) => caseIds.includes(c.id)).map((c) => [c.id, c.periods])),
+});
+const restoreSnap = (s: State, { id, group, periods }: QuoteSnap): State => ({
+  ...s,
+  quoteGroups: !group ? s.quoteGroups.filter((g) => g.id !== id) : s.quoteGroups.some((g) => g.id === id) ? s.quoteGroups.map((g) => (g.id === id ? group : g)) : [...s.quoteGroups, group],
+  cases: s.cases.map((c) => (periods[c.id] ? { ...c, periods: periods[c.id] } : c)),
+});
+
+// 寫入報價組，並依請款方式搬移分期：合併時分期只在組上，個別時只在各案件，同一筆錢不會記兩次
+const putQuote = (s: State, g: QuoteGroup): State => {
+  const old = s.quoteGroups.find((x) => x.id === g.id);
+  const was = old?.billing === "merged";
+  const now = g.billing === "merged";
+  const members = membersOf(g, s.cases);
+  let next = g;
+  let moved: Record<string, Period[]> = {};
+  if (now) {
+    const added = was ? members.filter((c) => !old.caseIds.includes(c.id)) : members;
+    next = { ...g, periods: was ? (added.length ? absorbPeriods(old, added, g.total) : old.periods) : mergePeriods(members, g.total) };
+    moved = Object.fromEntries(added.map((c) => [c.id, []]));
+  } else if (was) {
+    const kept = { ...g, caseIds: g.caseIds.filter((id) => old.caseIds.includes(id)), periods: old.periods };
+    moved = splitPeriods(kept, s.cases);
+    next = { ...g, periods: [] };
+  }
+  return {
+    ...s,
+    quoteGroups: old ? s.quoteGroups.map((x) => (x.id === g.id ? next : x)) : [...s.quoteGroups, next],
+    cases: s.cases.map((c) => (moved[c.id] ? { ...c, periods: moved[c.id] } : c)),
+  };
+};
 
 const initialState = (): State => ({
   members: structuredClone(membersSeed),
@@ -221,15 +254,19 @@ function useStoreValue() {
   // 報價組便利函式（比照 statusOf）
   const quoteOf = useCallback((c: Pick<Case, "id">) => groupOf(state.quoteGroups, c.id), [state.quoteGroups]);
   const totalOf = useCallback((c: Case) => contractTotalOf(c, state.quoteGroups, state.cases), [state.quoteGroups, state.cases]);
-  const missingInvoiceFn = useCallback((c: Case) => missingInvoice(c, statusOf(c)), [statusOf]);
+  const billOf = useCallback((c: Case) => billOfPure(c, state.quoteGroups, state.cases), [state.quoteGroups, state.cases]);
+  const bills = useMemo(() => billsOf(state.cases, state.quoteGroups, state.cases), [state.cases, state.quoteGroups]);
+  const billCustomer = useCallback((b: Bill) => state.customers.find((x) => x.id === b.customerId)!, [state.customers]);
+  // 合併請款的報價組看整組的分期：任一期申請過就不再提醒
+  const missingInvoiceFn = useCallback((c: Case) => missingInvoice({ ...c, periods: billOf(c).periods }, statusOf(c)), [statusOf, billOf]);
   // 可管理報價組、可代為寫入日期：有登記權限，且案件在自己的檢視範圍內
   const canEditCase = useCallback((id: string) => perms.casesEdit && visibleCases.some((c) => c.id === id), [perms.casesEdit, visibleCases]);
 
   // 報價組異動：先存快照再寫入；toast 附「復原」，復原整批還原並記一筆異動紀錄
-  const quoteChange = (fn: (s: State) => State, msg: string, logEntry: Omit<AuditEntry, "id" | "time" | "actor">, tone: Toast["tone"] = "success") => {
+  const quoteChange = (groupId: string, caseIds: string[], fn: (s: State) => State, msg: string, logEntry: Omit<AuditEntry, "id" | "time" | "actor">, tone: Toast["tone"] = "success") => {
     let snap: QuoteSnap | null = null;
     setState((s) => {
-      snap = snapOf(s);
+      snap = snapOf(s, groupId, caseIds);
       return fn(s);
     });
     log(logEntry);
@@ -368,28 +405,38 @@ function useStoreValue() {
     updateMember: (id: string, fn: (m: Member) => Member) =>
       setState((s) => ({ ...s, members: s.members.map((m) => (m.id === id ? fn(m) : m)) })),
     removeMember: (id: string) => setState((s) => ({ ...s, members: s.members.filter((m) => m.id !== id) })),
+    // 請款單位的分期與開票內容：合併請款寫到報價組，其餘寫到案件
+    updateBill: (b: Pick<Bill, "key" | "g" | "c">, fn: (x: Pick<Bill, "periods" | "invoiceItem" | "invoiceNote">) => Partial<Pick<Bill, "periods" | "invoiceItem" | "invoiceNote">>) =>
+      setState((s) => (b.g ? { ...s, quoteGroups: s.quoteGroups.map((g) => (g.id === b.key ? { ...g, ...fn(g) } : g)) } : { ...s, cases: s.cases.map((c) => (c.id === b.key ? { ...c, ...fn(c) } : c)) })),
     updateCase: (id: string, fn: (c: Case) => Case) =>
       setState((s) => ({ ...s, cases: s.cases.map((c) => (c.id === id ? fn(c) : c)) })),
     // 建立報價組：自訂名稱、勾選成員、填優惠後合計；整合後報價預設依原本報價比例分攤，可在視窗內改
     // 已屬於其他報價組的案件不加入（一筆案件只屬於一個報價組）
-    createQuote: (g: Pick<QuoteGroup, "name" | "caseIds" | "total" | "alloc" | "note" | "quoteFile">) => {
+    createQuote: (g: Pick<QuoteGroup, "name" | "caseIds" | "total" | "alloc" | "note" | "quoteFile" | "billing" | "billTo">) => {
       const id = uid("qg");
       const caseIds = g.caseIds.filter((cid) => !groupOf(state.quoteGroups, cid));
       if (!caseIds.length) return;
       quoteChange(
-        (s) => ({ ...s, quoteGroups: [...s.quoteGroups, { ...g, id, caseIds, createdAt: nowStamp().slice(0, 10), createdBy: userId }] }),
+        id,
+        caseIds,
+        (s) => putQuote(s, { ...g, id, caseIds, periods: [], invoiceItem: `${g.name} 輔導服務費`, invoiceNote: "", createdAt: nowStamp().slice(0, 10), createdBy: userId }),
         `已建立${QUOTE_GROUP_LABEL}「${g.name}」，共 ${caseIds.length} 筆案件`,
-        { module: "案件", caseId: caseIds[0], refId: id, target: QUOTE_GROUP_LABEL, action: "建立報價組", after: `${g.name}：${caseIds.join("、")}` },
+        { module: "案件", caseId: caseIds[0], refId: id, target: QUOTE_GROUP_LABEL, action: "建立報價組", after: `${g.name}：${caseIds.join("、")}・${BILLING_LABEL[g.billing]}` },
       );
       return id;
     },
     // 編輯報價組：名稱、成員、合計、分攤、備註、報價單連結一次存（異動紀錄保留每次變更）
-    updateQuote: (groupId: string, patch: Partial<Pick<QuoteGroup, "name" | "caseIds" | "total" | "alloc" | "note" | "quoteFile">>, what: string, before?: string, after?: string) => {
+    updateQuote: (groupId: string, patch: Partial<Pick<QuoteGroup, "name" | "caseIds" | "total" | "alloc" | "note" | "quoteFile" | "billing" | "billTo">>, what: string, before?: string, after?: string) => {
       const g = state.quoteGroups.find((x) => x.id === groupId);
       if (!g) return;
       const caseIds = patch.caseIds?.filter((cid) => g.caseIds.includes(cid) || !groupOf(state.quoteGroups, cid));
       quoteChange(
-        (s) => ({ ...s, quoteGroups: s.quoteGroups.map((x) => (x.id === groupId ? { ...x, ...patch, ...(caseIds ? { caseIds } : {}) } : x)) }),
+        groupId,
+        caseIds ?? g.caseIds,
+        (s) => {
+          const cur = s.quoteGroups.find((x) => x.id === groupId);
+          return cur ? putQuote(s, { ...cur, ...patch, ...(caseIds ? { caseIds } : {}) }) : s;
+        },
         `已更新${QUOTE_GROUP_LABEL}「${patch.name ?? g.name}」${what === "報價組" ? "" : `的${what}`}`,
         { module: "案件", caseId: g.caseIds[0], refId: g.id, target: QUOTE_GROUP_LABEL, action: `修改${what}`, before: before || "—", after: after || "清除" },
       );
@@ -401,8 +448,19 @@ function useStoreValue() {
       if (!g) return;
       const rest = g.caseIds.filter((id) => id !== caseId);
       if (rest.length < 2) return;
+      // 合併請款：只屬於這個案件的期別跟著案件走；整組合開的發票不可分割，留在報價組
       quoteChange(
-        (s) => ({ ...s, quoteGroups: s.quoteGroups.map((x) => (x.id === g.id ? { ...x, caseIds: rest, total: next.total, alloc: next.alloc, quoteFile: next.quoteFile } : x)) }),
+        g.id,
+        [caseId],
+        (s) => ({
+          ...s,
+          quoteGroups: s.quoteGroups.map((x) =>
+            x.id === g.id
+              ? { ...x, caseIds: rest, total: next.total, alloc: next.alloc, quoteFile: next.quoteFile, billTo: rest.some((id) => s.cases.find((c) => c.id === id)?.customerId === x.billTo) ? x.billTo : undefined, periods: x.periods.filter((p) => p.onlyCase !== caseId).map((p, i) => ({ ...p, n: i + 1 })) }
+              : x,
+          ),
+          cases: s.cases.map((c) => (c.id === caseId && g.billing === "merged" ? { ...c, periods: g.periods.filter((p) => p.onlyCase === caseId).map((p, i) => ({ ...p, n: i + 1, onlyCase: undefined })) } : c)),
+        }),
         `已將 ${caseLabel(caseId)} 移出「${g.name}」，合計依新報價單改為 ${money(next.total)}`,
         { module: "案件", caseId, refId: g.id, target: QUOTE_GROUP_LABEL, action: "移出報價組", before: `${g.name}・${money(g.total)}`, after: `${money(next.total)}・${next.quoteFile?.name ?? ""}・原因：${next.reason}` },
       );
@@ -412,7 +470,14 @@ function useStoreValue() {
       const g = state.quoteGroups.find((x) => x.id === groupId);
       if (!g) return;
       quoteChange(
-        (s) => ({ ...s, quoteGroups: s.quoteGroups.filter((x) => x.id !== groupId) }),
+        groupId,
+        g.caseIds,
+        // 合併請款的分期先拆回各案件，再移除報價組
+        (s) => {
+          const cur = s.quoteGroups.find((x) => x.id === groupId);
+          const t = cur ? putQuote(s, { ...cur, billing: "separate" }) : s;
+          return { ...t, quoteGroups: t.quoteGroups.filter((x) => x.id !== groupId) };
+        },
         `已解散${QUOTE_GROUP_LABEL}「${g.name}」，${g.caseIds.length} 筆案件改回各自的原本報價`,
         { module: "案件", caseId: g.caseIds[0], refId: g.id, target: QUOTE_GROUP_LABEL, action: "解散報價組", before: `${g.name}・${money(g.total)}`, after: `原因：${reason}` },
       );
@@ -512,6 +577,9 @@ function useStoreValue() {
     memberOf,
     quoteOf,
     totalOf,
+    billOf,
+    bills,
+    billCustomer,
     missingInvoice: missingInvoiceFn,
     canEditCase,
     ...actions,

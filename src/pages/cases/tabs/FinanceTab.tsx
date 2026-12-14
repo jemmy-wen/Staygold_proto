@@ -6,44 +6,47 @@ import { cn, dueDateOf, fmtDate, money, periodState, tax, triggerLabel, uid, wit
 import { origOf } from "../../../lib/quote";
 import { QuoteTable } from "../QuoteGroupBar";
 import { Badge, Button, Card, StatGroup } from "../../../components/ui";
-import { InvoicePill, PayPill, RequestCell, RequestInvoiceModal, savePeriodChanges } from "../../../components/finance";
+import { InvoicePill, OnlyCaseNote, PayPill, RequestCell, RequestInvoiceModal, billRef, savePeriodChanges, shareIn } from "../../../components/finance";
 import { GridCell, useGridDraft, useLeaveGuard, type Change } from "../../../components/grid";
 
 export function FinanceTab({ c }: { c: Case }) {
   const s = useStore();
-  const cu = s.customerOf(c);
-  const total = s.totalOf(c);
-  // 報價組：合約總額為本案的整合後報價，分期請款照常在本案登記
+  // 請款單位：合併請款的報價組，這裡看到的是整組共用的分期；同組每筆案件看到的都一樣
+  const b = s.billOf(c);
+  const merged = !!b.g;
+  const cu = s.billCustomer(b);
+  const total = b.total;
   const g = s.quoteOf(c);
+  const totalName = merged ? "報價組合計" : g ? "整合後報價" : "合約總額";
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<Period[]>(c.periods);
+  const [draft, setDraft] = useState<Period[]>(b.periods);
   const [requesting, setRequesting] = useState<Period | null>(null);
-  const rows = c.periods.map((p) => ({ p, st: periodState(p, s.settings.payDays) }));
+  const rows = b.periods.map((p) => ({ p, st: periodState(p, s.settings.payDays) }));
   const invoiced = rows.filter((r) => r.p.invoiceNo).reduce((n, r) => n + withTax(r.p.amount), 0);
   const paid = rows.filter((r) => r.p.paidDate).reduce((n, r) => n + withTax(r.p.amount), 0);
   const canPlan = s.perms.casesEdit || s.perms.financeRecord;
   const can = s.perms.financeRecord;
   const grid = useGridDraft((changes: Change[]) => savePeriodChanges(s, changes));
   const info = useGridDraft((changes: Change[]) => {
-    s.updateCase(c.id, (x) => changes.reduce((acc, ch) => ({ ...acc, [ch.field]: ch.value }), x));
-    changes.forEach((ch) => s.log({ module: "財務", caseId: c.id, target: "開票內容", action: `修改${ch.field === "invoiceItem" ? "品名" : "發票備註"}`, before: ch.original || "—", after: ch.value || "清除" }));
+    s.updateBill(b, () => Object.fromEntries(changes.map((ch) => [ch.field, ch.value])));
+    changes.forEach((ch) => s.log({ ...billRef(b), target: "開票內容", action: `修改${ch.field === "invoiceItem" ? "品名" : "發票備註"}`, before: ch.original || "—", after: ch.value || "清除" }));
     s.toast(`已儲存 ${changes.length} 項變更`);
   });
   const savePlan = () => {
-    s.updateCase(c.id, (x) => ({ ...x, periods: draft.map((p, i) => ({ ...p, n: i + 1 })) }));
-    s.log({ module: "財務", caseId: c.id, target: "分期請款", action: "調整分期", after: draft.map((p) => `${p.pct}%`).join("／") });
+    s.updateBill(b, () => ({ periods: draft.map((p, i) => ({ ...p, n: i + 1 })) }));
+    s.log({ ...billRef(b), target: "分期請款", action: "調整分期", after: draft.map((p) => `${p.pct}%`).join("／") });
     s.toast("已更新分期設定");
     setEditing(false);
   };
-  useLeaveGuard(editing && JSON.stringify(draft) !== JSON.stringify(c.periods) ? 1 : 0, savePlan, () => setEditing(false));
+  useLeaveGuard(editing && JSON.stringify(draft) !== JSON.stringify(b.periods) ? 1 : 0, savePlan, () => setEditing(false));
   const travel = s.travel.filter((t) => t.caseId === c.id);
   const payables = s.payables.filter((p) => p.caseId === c.id);
   const pctSum = draft.reduce((n, p) => n + p.pct, 0);
-  const planned = c.periods.reduce((n, p) => n + p.amount, 0);
+  const planned = b.periods.reduce((n, p) => n + p.amount, 0);
   const missingInvoiceInfo = !cu.invoiceTitle || !cu.taxId;
 
   const startEdit = () => {
-    setDraft(c.periods.length ? c.periods.map((p) => ({ ...p })) : [{ id: uid("p"), n: 1, pct: 50, amount: Math.round(total * 0.5), trigger: "開課" }, { id: uid("p"), n: 2, pct: 50, amount: Math.round(total * 0.5), trigger: "取證" }]);
+    setDraft(b.periods.length ? b.periods.map((p) => ({ ...p })) : [{ id: uid("p"), n: 1, pct: 50, amount: Math.round(total * 0.5), trigger: "開課" }, { id: uid("p"), n: 2, pct: 50, amount: Math.round(total * 0.5), trigger: "取證" }]);
     setEditing(true);
   };
   const upd = (id: string, patch: Partial<Period>) =>
@@ -53,7 +56,9 @@ export function FinanceTab({ c }: { c: Case }) {
     <div className="space-y-5">
       <StatGroup
         items={[
-          g
+          merged
+            ? { label: "報價組合計（未稅）", value: money(total), sub: `本案占 ${money(s.totalOf(c))}・含稅 ${money(withTax(total))}` }
+            : g
             ? { label: "整合後報價（未稅）", value: money(total), sub: `原本報價 ${money(origOf(c))}・含稅 ${money(withTax(total))}` }
             : { label: "合約總額（未稅）", value: money(total), sub: `含稅 ${money(withTax(total))}` },
           { label: "已開票（含稅）", value: money(invoiced), sub: `${rows.filter((r) => r.p.invoiceNo).length}/${rows.length} 期` },
@@ -66,7 +71,7 @@ export function FinanceTab({ c }: { c: Case }) {
       {s.missingInvoice(c) && (
         <div className="flex items-center gap-3 rounded-xl border border-ink-200 bg-white px-4 py-3 text-[13px] text-ink-700">
           <Receipt className="size-4 shrink-0" />
-          <span className="flex-1">案件目前為「{s.statusOf(c)}」，還沒有申請過任何一期發票</span>
+          <span className="flex-1">案件目前為「{s.statusOf(c)}」，{merged ? "整組" : ""}還沒有申請過任何一期發票</span>
         </div>
       )}
 
@@ -83,13 +88,22 @@ export function FinanceTab({ c }: { c: Case }) {
       )}
 
       <Card
-        title="分期請款"
+        title={
+          merged ? (
+            <span className="flex min-w-0 items-center gap-2">
+              分期請款
+              <span className="truncate text-[12.5px] font-normal text-ink-500">整組 {b.cases.length} 筆案件合併，一期開一張發票</span>
+            </span>
+          ) : (
+            "分期請款"
+          )
+        }
         pad={false}
         action={
           canPlan &&
           !editing && (
             <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={startEdit} disabled={!total}>
-              {c.periods.length ? "調整分期" : "設定分期"}
+              {b.periods.length ? "調整分期" : "設定分期"}
             </Button>
           )
         }
@@ -159,16 +173,16 @@ export function FinanceTab({ c }: { c: Case }) {
           <p className="px-5 py-10 text-center text-[13px] text-ink-400">尚未設定分期</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1300px] table-fixed border-separate border-spacing-0">
+            <table className={cn("w-full table-fixed border-separate border-spacing-0", merged ? "min-w-[1430px]" : "min-w-[1300px]")}>
               <colgroup>
-                {[130, 150, 130, 120, 90, 110, 100, 140, 120, 120, 130, 120].map((w, i) => (
+                {[merged ? 180 : 130, 150, 130, 120, 90, 110, ...(merged ? [130] : []), 100, 140, 120, 120, 130, 120].map((w, i) => (
                   <col key={i} style={{ width: w }} />
                 ))}
               </colgroup>
               <thead>
                 <tr>
-                  {["期數", "預計開票時機", "申請開票", "未稅", "稅金", "含稅", "發票狀態", "發票號碼", "開立日期", "約定付款日", "請款狀態", "收款日期"].map((h, i) => (
-                    <th key={h} className={cn("h-10 border-b border-r border-ink-200 bg-ink-25 px-3 text-left text-[12px] font-medium text-ink-500 last:border-r-0", i === 0 && "pl-5", [3, 4, 5].includes(i) && "text-right")}>
+                  {["期數", "預計開票時機", "申請開票", "未稅", "稅金", "含稅", ...(merged ? ["本案占（未稅）"] : []), "發票狀態", "發票號碼", "開立日期", "約定付款日", "請款狀態", "收款日期"].map((h, i) => (
+                    <th key={h} className={cn("h-10 border-b border-r border-ink-200 bg-ink-25 px-3 text-left text-[12px] font-medium text-ink-500 last:border-r-0", i === 0 && "pl-5", (merged ? [3, 4, 5, 6] : [3, 4, 5]).includes(i) && "text-right")}>
                       {h}
                     </th>
                   ))}
@@ -176,7 +190,7 @@ export function FinanceTab({ c }: { c: Case }) {
               </thead>
               <tbody>
                 {rows.map(({ p, st }, r) => {
-                  const key = `${c.id}:${p.id}`;
+                  const key = `${b.key}:${p.id}`;
                   const cell = (field: "amount" | "invoiceNo" | "invoiceDate" | "dueDate" | "paidDate", col: number, extra: Partial<Parameters<typeof GridCell>[0]> = {}) => {
                     const orig = String((field === "dueDate" ? dueDateOf(p, s.settings.payDays) : p[field]) ?? "");
                     return <GridCell pos={[r, col]} value={grid.get(key, field, orig)} dirty={grid.dirty(key, field)} editable={can} type="date" format={fmtDate} onChange={(v) => grid.set(key, field, orig, v)} {...extra} />;
@@ -188,14 +202,20 @@ export function FinanceTab({ c }: { c: Case }) {
                       <td className={cn(plain, "whitespace-nowrap pl-5")}>
                         <span className="font-medium">第 {p.n} 期</span>
                         <span className="ml-1.5 text-ink-400">{p.pct}%</span>
+                        {p.onlyCase && (
+                          <span className="block truncate leading-tight">
+                            <OnlyCaseNote b={b} p={p} />
+                          </span>
+                        )}
                       </td>
                       <td className={cn(plain, "truncate text-ink-600")}>{triggerLabel(p)}</td>
                       <td className={plain}>
-                        <RequestCell c={c} p={p} onRequest={() => setRequesting(p)} />
+                        <RequestCell b={b} p={p} onRequest={() => setRequesting(p)} />
                       </td>
                       {cell("amount", 3, { type: "number", align: "right", format: (v) => money(Number(v)) })}
                       <td className={cn(plain, "text-right tabular-nums text-ink-500")}>{money(tax(p.amount))}</td>
                       <td className={cn(plain, "text-right font-medium tabular-nums")}>{money(withTax(p.amount))}</td>
+                      {merged && <td className={cn(plain, "text-right tabular-nums text-ink-600")}>{money(shareIn(s, b, p, c.id))}</td>}
                       <td className={plain}>
                         <InvoicePill v={st.invoice} />
                       </td>
@@ -215,22 +235,22 @@ export function FinanceTab({ c }: { c: Case }) {
         )}
         {!editing && rows.length > 0 && planned !== total && (
           <p className="border-t border-ink-100 px-5 py-2.5 text-[12.5px] text-amber-700">
-            分期合計 {money(planned)}，與{g ? "整合後報價" : "合約總額"} {money(total)} 不同，可按「調整分期」更新
+            分期合計 {money(planned)}，與{totalName} {money(total)} 不同，可按「調整分期」更新
           </p>
         )}
       </Card>
-      {requesting && <RequestInvoiceModal c={c} p={requesting} onClose={() => setRequesting(null)} />}
+      {requesting && <RequestInvoiceModal b={b} p={requesting} onClose={() => setRequesting(null)} />}
 
       <div className="grid grid-cols-2 gap-5">
         <Card title="開票內容">
           <dl className="space-y-3 text-[13px]">
             <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
               <dt className="text-ink-500">品名</dt>
-              <GridCell as="div" value={info.get(c.id, "invoiceItem", c.invoiceItem)} dirty={info.dirty(c.id, "invoiceItem")} editable={can} onChange={(v) => info.set(c.id, "invoiceItem", c.invoiceItem, v)} />
+              <GridCell as="div" value={info.get(b.key, "invoiceItem", b.invoiceItem)} dirty={info.dirty(b.key, "invoiceItem")} editable={can} onChange={(v) => info.set(b.key, "invoiceItem", b.invoiceItem, v)} />
             </div>
             <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
               <dt className="text-ink-500">發票備註</dt>
-              <GridCell as="div" value={info.get(c.id, "invoiceNote", c.invoiceNote)} dirty={info.dirty(c.id, "invoiceNote")} editable={can} placeholder="例：ISO 9001 輔導 5 堂" onChange={(v) => info.set(c.id, "invoiceNote", c.invoiceNote, v)} />
+              <GridCell as="div" value={info.get(b.key, "invoiceNote", b.invoiceNote)} dirty={info.dirty(b.key, "invoiceNote")} editable={can} placeholder="例：ISO 9001 輔導 5 堂" onChange={(v) => info.set(b.key, "invoiceNote", b.invoiceNote, v)} />
             </div>
             <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
               <dt className="text-ink-500">發票抬頭</dt>

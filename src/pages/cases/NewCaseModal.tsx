@@ -314,7 +314,7 @@ export function NewCaseModal({
                     placeholder={quoteCandidates.length ? `選擇${QUOTE_GROUP_LABEL}` : `還沒有${QUOTE_GROUP_LABEL}，可在案件列表建立`}
                     options={quoteCandidates.map((g) => ({ value: g.id, label: g.name, hint: `${g.caseIds.length} 筆案件` }))}
                   />
-                  <p className="text-[11.5px] text-ink-400">建立後列在{QUOTE_GROUP_LABEL}中，案件仍各自負責、綁 Drive 與請款；整合後報價可在「編輯{QUOTE_GROUP_LABEL}」分攤。</p>
+                  <p className="text-[11.5px] text-ink-400">建立後列在{QUOTE_GROUP_LABEL}中，案件仍各自負責、綁 Drive；請款方式照報價組的設定，整合後報價可在「編輯{QUOTE_GROUP_LABEL}」分攤。</p>
                 </div>
               )}
             </div>

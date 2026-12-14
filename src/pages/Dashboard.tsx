@@ -9,7 +9,7 @@ import { Button, Card, Empty, Segmented, StatGroup, ease } from "../components/u
 import { NotifBell, openNotif } from "../components/layout";
 import { NotifIcon, NotifKind } from "./Notifications";
 import { NewCaseModal } from "./cases/NewCaseModal";
-import { groupDate } from "../lib/quote";
+import { groupDate, billsOf, sharesOf } from "../lib/quote";
 
 type Range = "week" | "month" | "year";
 type Span = readonly [string, string];
@@ -383,7 +383,15 @@ function Finance({ cases, range }: { cases: Case[]; range: Range }) {
   const s = useStore();
   const r = rangeOf(range);
   const label = RANGE_LABEL[range];
-  const ar = cases.flatMap((c) => c.periods.map((p) => ({ c, p, st: periodState(p, s.settings.payDays) }))).filter((x) => x.st.pay === "待收款");
+  // 合併請款的報價組，一期算一筆；只看得到部分案件時，金額只計看得到的案件占的部分
+  const periods = billsOf(cases, s.quoteGroups, s.cases).flatMap((b) =>
+    b.periods.flatMap((p) => {
+      const shares = sharesOf(b, p, s.quoteGroups, s.cases);
+      const mine = cases.filter((c) => shares[c.id] !== undefined);
+      return mine.length ? [{ ...p, amount: mine.reduce((n, c) => n + shares[c.id], 0) }] : [];
+    }),
+  );
+  const ar = periods.map((p) => ({ p, st: periodState(p, s.settings.payDays) })).filter((x) => x.st.pay === "待收款");
   // 簽約金額：報價組的案件以整合後報價計（加總即優惠後合計），回簽日沒填時取同組最早的回簽日
   const signed = cases
     .map((c) => {
@@ -393,7 +401,7 @@ function Finance({ cases, range }: { cases: Case[]; range: Range }) {
       return inRange(date, r) && amount > 0 ? { c, amount } : null;
     })
     .filter((x): x is { c: Case; amount: number } => !!x);
-  const paid = cases.flatMap((c) => c.periods).filter((p) => inRange(p.paidDate, r));
+  const paid = periods.filter((p) => inRange(p.paidDate, r));
   const toFinance = s.perms.financeCenter ? () => s.go({ page: "finance", tab: "billing" }) : undefined;
 
   return (

@@ -9,7 +9,7 @@ import { TODAY, addDays, cn, daysSince, daysUntil, fmtDate, fmtShort, money, now
 import { QUOTE_GROUP_LABEL, origOf } from "../../../lib/quote";
 import { VERIFIERS } from "../../../lib/seed";
 import { Avatar, Badge, Button, Card, KV, OptionList, Popover } from "../../../components/ui";
-import { InvoicePill, RequestCell, RequestInvoiceModal, canRequestInvoice } from "../../../components/finance";
+import { InvoicePill, RequestCell, RequestInvoiceModal, canRequestInvoice, shareIn } from "../../../components/finance";
 import { GridCell, useGridDraft, type Change } from "../../../components/grid";
 
 
@@ -280,22 +280,24 @@ function InfoCard({ c }: { c: Case }) {
 function InvoiceRequestCard({ c }: { c: Case }) {
   const s = useStore();
   const [requesting, setRequesting] = useState<Period | null>(null);
-  if (s.perms.financeAmounts || s.me.id !== c.owner || !canRequestInvoice(s, c) || !c.periods.length) return null;
+  const b = s.billOf(c);
+  if (s.perms.financeAmounts || s.me.id !== c.owner || !canRequestInvoice(s, b) || !b.periods.length) return null;
   const missing = s.missingInvoice(c);
   return (
     <Card title="發票申請" pad={false}>
-      {missing && <p className="border-b border-ink-100 px-5 py-2.5 text-[12.5px] text-ink-700">案件目前為「{s.statusOf(c)}」，還沒有申請過任何一期</p>}
+      {missing && <p className="border-b border-ink-100 px-5 py-2.5 text-[12.5px] text-ink-700">案件目前為「{s.statusOf(c)}」，{b.g ? "整組" : ""}還沒有申請過任何一期</p>}
+      {b.g && <p className="border-b border-ink-100 px-5 py-2.5 text-[12.5px] text-ink-600">報價組 {b.cases.length} 筆案件合併開票，任一位負責人申請一次即可。金額為本案占的部分</p>}
       <div className="divide-y divide-ink-100">
-        {c.periods.map((p) => {
+        {b.periods.map((p) => {
           const st = periodState(p, s.settings.payDays);
           return (
             <div key={p.id} className="flex items-center gap-3 px-5 py-3 text-[12.5px]">
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-ink-900">
-                  第 {p.n} 期 <span className="font-normal text-ink-400">{p.pct}%・{money(p.amount)}</span>
+                  第 {p.n} 期 <span className="font-normal text-ink-400">{p.pct}%・{b.g ? "本案占 " : ""}{money(shareIn(s, b, p, c.id))}</span>
                 </p>
                 <p className="truncate text-ink-500">
-                  {st.invoice === "未申請" ? `預計：${triggerLabel(p)}` : st.invoice === "已開立" ? `已開立・${fmtDate(p.invoiceDate)}` : <>已申請・<RequestCell c={c} p={p} /></>}
+                  {st.invoice === "未申請" ? `預計：${triggerLabel(p)}` : st.invoice === "已開立" ? `已開立・${fmtDate(p.invoiceDate)}` : <>已申請・<RequestCell b={b} p={p} /></>}
                 </p>
               </div>
               {st.invoice === "未申請" ? (
@@ -309,7 +311,7 @@ function InvoiceRequestCard({ c }: { c: Case }) {
           );
         })}
       </div>
-      {requesting && <RequestInvoiceModal c={c} p={requesting} onClose={() => setRequesting(null)} />}
+      {requesting && <RequestInvoiceModal b={b} p={requesting} onClose={() => setRequesting(null)} />}
     </Card>
   );
 }

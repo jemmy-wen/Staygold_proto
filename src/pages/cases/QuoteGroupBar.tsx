@@ -1,15 +1,14 @@
 import { useMemo, useState } from "react";
 import { ArrowUpRight, ChevronDown, Search, X } from "lucide-react";
 import { useStore } from "../../lib/store";
-import type { Case, QuoteGroup } from "../../lib/types";
+import type { Case, QuoteBilling, QuoteGroup } from "../../lib/types";
 import { STATUS_DOT, cn, money } from "../../lib/utils";
-import { NOT_MEMBER_MSG, QUOTE_GROUP_LABEL, allocGap, integratedOf, membersOf, origOf, proportionalAlloc } from "../../lib/quote";
+import { BILLING_LABEL, NOT_MEMBER_MSG, QUOTE_GROUP_LABEL, allocGap, integratedOf, isIssued, membersOf, origOf, proportionalAlloc, sharesOf } from "../../lib/quote";
 import { Button, Card, Checkbox, Field, Input, MenuItem, Modal, Popover, Segmented, Select } from "../../components/ui";
 
-type Store = ReturnType<typeof useStore>;
+import { seeQuoteMoney } from "../../components/finance";
 
-// 報價組的金額與備註（備註常寫原價、折扣）：有財務金額或核價權限才看得到；外部顧問與一般成員看不到
-export const seeQuoteMoney = (s: Store) => s.perms.financeAmounts || s.perms.reviewPrice;
+type Store = ReturnType<typeof useStore>;
 
 // 移出、解散會改變報價，只有看得到金額的人能處理；其他人點了提示原因
 const guardMoney = (s: Store) => {
@@ -18,8 +17,11 @@ const guardMoney = (s: Store) => {
   return false;
 };
 
-// 已開立或已申請開立的金額（依整合後報價開出去的部分）
-const billedOf = (c: Case) => c.periods.filter((p) => p.invoiceNo || p.requestedAt).reduce((n, p) => n + p.amount, 0);
+// 已開立或已申請開立的金額；合併請款時為本案在整組發票中占的部分
+const billedOf = (s: Store, c: Case) => {
+  const b = s.billOf(c);
+  return b.periods.filter(isIssued).reduce((n, p) => n + (sharesOf(b, p, s.quoteGroups, s.cases)[c.id] ?? 0), 0);
+};
 
 // 報價組標籤：案件列表、看板、客戶頁共用；細邊框＋文字，不用色塊
 export function QuoteTag({ g, className }: { g: QuoteGroup; className?: string }) {
@@ -134,7 +136,9 @@ export function QuoteTable({ g, current }: { g: QuoteGroup; current: Case }) {
       title={
         <span className="flex min-w-0 items-center gap-2">
           {QUOTE_GROUP_LABEL}報價
-          <span className="truncate text-[12.5px] font-normal text-ink-500">{g.name}</span>
+          <span className="truncate text-[12.5px] font-normal text-ink-500">
+            {g.name}・{BILLING_LABEL[g.billing]}
+          </span>
         </span>
       }
       pad={false}
@@ -262,11 +266,20 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
   const [note, setNote] = useState(group?.note ?? "");
   const [url, setUrl] = useState(group?.quoteFile?.url ?? "");
   const [fileName, setFileName] = useState(group?.quoteFile?.name ?? "");
+  const [billing, setBilling] = useState<QuoteBilling>(group?.billing ?? "merged");
+  const [billTo, setBillTo] = useState(group?.billTo ?? "");
 
   const members = ids.map(byId).filter((c): c is Case => !!c);
   const origSum = members.reduce((n, c) => n + origOf(c), 0);
   const allocSum = members.reduce((n, c) => n + (alloc[c.id] ?? 0), 0);
   const gap = total - allocSum;
+  // 發票開給誰：成員分屬不同客戶時才需要選
+  const payers = [...new Map(members.map((c) => [c.customerId, s.customerOf(c)])).values()];
+  const payer = payers.find((x) => x.id === billTo)?.id ?? payers[0]?.id;
+  // 已申請或開立的發票，改請款方式時怎麼處理
+  const mergedNow = group?.billing === "merged";
+  const issuedOwn = members.filter((c) => !(mergedNow && group.caseIds.includes(c.id))).reduce((n, c) => n + c.periods.filter(isIssued).length, 0);
+  const issuedGroup = mergedNow ? group.periods.filter((p) => isIssued(p) && !p.onlyCase).length : 0;
   const realloc = (t: number, list: Case[]) => setAlloc(proportionalAlloc(t, list));
   // 原本就在組內的案件不能在這裡直接拿掉：移出要依新報價單重設合計，改走「移出報價組」
   const [leaveId, setLeaveId] = useState<string | null>(null);
@@ -300,10 +313,10 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
 
   const save = () => {
     const u = url.trim();
-    const data = { name: name.trim(), caseIds: ids, total, alloc, note: note.trim() || undefined, quoteFile: u ? { url: u, name: fileName.trim() || "報價單" } : undefined };
+    const data = { name: name.trim(), caseIds: ids, total, alloc, note: note.trim() || undefined, quoteFile: u ? { url: u, name: fileName.trim() || "報價單" } : undefined, billing, billTo: billing === "merged" && payers.length > 1 ? payer : undefined };
     if (group) {
       const added = ids.filter((x) => !group.caseIds.includes(x));
-      const parts = [added.length && `加入 ${added.length} 筆`, total !== group.total && `合計 ${money(group.total)} → ${money(total)}`].filter(Boolean).join("；");
+      const parts = [added.length && `加入 ${added.length} 筆`, total !== group.total && `合計 ${money(group.total)} → ${money(total)}`, billing !== group.billing && `${BILLING_LABEL[group.billing]} → ${BILLING_LABEL[billing]}`].filter(Boolean).join("；");
       s.updateQuote(group.id, data, QUOTE_GROUP_LABEL, group.name, parts || data.name);
     } else s.createQuote(data);
     onClose();
@@ -315,7 +328,7 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
       onClose={onClose}
       width={720}
       title={group ? `編輯${QUOTE_GROUP_LABEL}` : `建立${QUOTE_GROUP_LABEL}`}
-      desc="把同一個 package 整合報價的案件包在一起；每筆案件仍照常列在案件列表、各自負責與請款"
+      desc="把整合報價的案件包在一起，開票與收款也算同一筆；每筆案件仍照常列在案件列表、各自負責"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -405,6 +418,28 @@ export function QuoteGroupModal({ group, preset = [], onClose }: { group?: Quote
               </div>
             )}
           </div>
+        )}
+
+        <div className="text-[13px]">
+          <p className="mb-1.5 text-[12.5px] font-medium text-ink-700">請款方式</p>
+          <Segmented
+            value={billing}
+            onChange={setBilling}
+            items={[
+              { value: "merged", label: BILLING_LABEL.merged },
+              { value: "separate", label: BILLING_LABEL.separate },
+            ]}
+          />
+          <p className="mt-1.5 text-[12.5px] text-ink-500">
+            {billing === "merged" ? "整組共用一份分期，每期開一張發票、登記一次收款" : "每筆案件各自分期、開發票、登記收款"}
+          </p>
+          {billing === "merged" && issuedOwn > 0 && <p className="mt-1 text-[12.5px] text-amber-700">案件已各自申請或開立 {issuedOwn} 期，會原樣保留並註明屬於哪個案件；其餘分期合併</p>}
+          {billing === "separate" && issuedGroup > 0 && <p className="mt-1 text-[12.5px] text-amber-700">已合併申請或開立 {issuedGroup} 期，會依金額比例拆到各案件，發票號碼與日期相同</p>}
+        </div>
+        {billing === "merged" && payers.length > 1 && (
+          <Field label="發票開給" required hint="案件分屬不同客戶，合併開票只能開給其中一個">
+            <Select value={payer ?? ""} onChange={setBillTo} options={payers.map((x) => ({ value: x.id, label: x.short, hint: x.invoiceTitle || "發票抬頭待補" }))} />
+          </Field>
         )}
 
         <div className="grid grid-cols-2 gap-3">
@@ -537,7 +572,7 @@ export function QuoteLeaveModal({ g, caseId, onClose }: { g: QuoteGroup; caseId:
   if (dissolve) return <QuoteDissolveModal g={g} onClose={onClose} />;
 
   const before = integratedOf(leaving, [g], s.cases);
-  const billed = billedOf(leaving);
+  const billed = billedOf(s, leaving);
   const allocSum = rest.reduce((n, c) => n + (Number(alloc[c.id]) || 0), 0);
   const tot = Number(total) || 0;
   const u = url.trim();
@@ -599,7 +634,13 @@ export function QuoteLeaveModal({ g, caseId, onClose }: { g: QuoteGroup; caseId:
           <p className="mt-1 text-ink-600">
             {caseLabelOf(s, leaving)}：整合後報價 <span className="tabular-nums">{money(before)}</span> → 改回原本報價 <span className="tabular-nums font-medium text-ink-900">{money(origOf(leaving))}</span>
           </p>
-          {billed > 0 && <p className="mt-1 text-amber-700">本案已開立或申請開立 {money(billed)}（依整合後報價），移出後請到財務分頁調整分期</p>}
+          {billed > 0 && (
+            <p className="mt-1 text-amber-700">
+              {g.billing === "merged"
+                ? `已申請或開立的發票中，本案占 ${money(billed)}。整組合開的發票會留在報價組，移出後請調整分期，並和財務確認這筆金額怎麼處理`
+                : `本案已開立或申請開立 ${money(billed)}（依整合後報價），移出後請到財務分頁調整分期`}
+            </p>
+          )}
         </div>
 
         <div className="overflow-hidden rounded-lg border border-ink-200">
@@ -682,7 +723,7 @@ export function QuoteDissolveModal({ g, onClose }: { g: QuoteGroup; onClose: () 
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
   const [ack, setAck] = useState(false);
-  const billedAny = members.some((c) => billedOf(c) > 0);
+  const billedAny = members.some((c) => billedOf(s, c) > 0);
   const origSum = members.reduce((n, c) => n + origOf(c), 0);
   const ready = !!reason.trim() && typed.trim() === g.name && (!billedAny || ack);
   return (
@@ -716,7 +757,7 @@ export function QuoteDissolveModal({ g, onClose }: { g: QuoteGroup; onClose: () 
             </thead>
             <tbody>
               {members.map((c) => {
-                const billed = billedOf(c);
+                const billed = billedOf(s, c);
                 return (
                   <tr key={c.id}>
                     <td className="border-b border-ink-100 px-3 py-1.5">
@@ -743,7 +784,7 @@ export function QuoteDissolveModal({ g, onClose }: { g: QuoteGroup; onClose: () 
             <span className="mt-0.5">
               <Checkbox checked={ack} onChange={setAck} />
             </span>
-            <span>有案件已依整合後報價開立或申請開立發票。解散後分期金額不會自動改，我會到各案件的財務分頁調整，並和財務確認發票怎麼處理</span>
+            <span>{g.billing === "merged" ? "已有合併申請或開立的發票，解散後會依比例拆到各案件，發票號碼相同。" : "有案件已依整合後報價開立或申請開立發票。"}解散後分期金額不會自動改成原本報價，我會到各案件的財務分頁調整，並和財務確認發票怎麼處理</span>
           </label>
         )}
         <Field label="解散原因" required hint="會寫進異動紀錄">

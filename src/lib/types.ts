@@ -129,6 +129,7 @@ export type Period = {
   dueDate?: string; // 約定付款日；未填時為開立日期加付款天數
   paidDate?: string;
   note?: string;
+  onlyCase?: string; // 合併請款前，這一期已由單一案件申請或開立：金額只算在這個案件
 };
 
 export type Milestones = {
@@ -173,12 +174,20 @@ export type Case = {
 };
 // 報價組：多筆案件包成一個 package 做整合報價（Stage 2 測試回饋）。成員地位相同、沒有主從；成員關係只存在這裡，案件本身不加欄位
 // 優惠後合計與各案件的整合後報價存在組上；分期、發票與收款仍各案自己登記
+// 合併：同一期整組開一張發票、登記一次收款；個別：各案件各自開票收款
+export type QuoteBilling = "merged" | "separate";
+
 export type QuoteGroup = {
   id: string;
   name: string; // 自訂名稱，例：承穎印刷 2026 三項整合報價
   caseIds: string[]; // 成員地位相同，沒有主從
   total: number; // 優惠後合計（未稅）
-  alloc: Record<string, number>; // 各案件的整合後報價（未稅），加總應等於 total；各案依此請款
+  alloc: Record<string, number>; // 各案件的整合後報價（未稅），加總應等於 total
+  billing: QuoteBilling;
+  periods: Period[]; // 合併請款時整組共用的分期；個別請款時為空，分期記在各案件
+  invoiceItem: string; // 合併請款的發票品名與備註
+  invoiceNote: string;
+  billTo?: string; // 合併請款的發票開給哪個客戶（成員分屬不同客戶時才需要選）；未填時為第一筆案件的客戶
   quoteFile?: { name: string; url: string };
   note?: string;
   createdAt: string;
@@ -303,6 +312,8 @@ export type NotifHit = {
   caseId?: string;
   memberId?: string; // 案件負責人或填報人
   members?: string[]; // 案件負責人與協作者
+  owners?: string[]; // 合併請款的報價組：每一筆案件的負責人都要收到
+  caseIds?: string[]; // 合併請款的報價組：開啟時進到收件人看得到的那一筆
   recipients: Recipient[];
   email: boolean;
   done: string;

@@ -419,14 +419,15 @@ export function NotifBell() {
   );
 }
 
-export function openNotif(s: ReturnType<typeof useStore>, n: { goto: string; caseId?: string; tab?: string }) {
+export function openNotif(s: ReturnType<typeof useStore>, n: { goto: string; caseId?: string; caseIds?: string[]; tab?: string }) {
   if (n.goto === "travel") return s.go({ page: "travel" });
   if (n.goto === "email") return s.go({ page: s.perms.gmail ? "gmail" : "dashboard" });
   if (n.goto === "finance" && s.perms.financeCenter) return s.go({ page: "finance", tab: "todo" });
   if (n.caseId) {
-    const visible = s.visibleCases.some((c) => c.id === n.caseId);
-    if (!visible) return s.toast(NOT_MEMBER_MSG, "warn");
-    return s.go({ page: "case", id: n.caseId, tab: n.goto === "finance" ? "finance" : n.tab });
+    // 合併請款的通知屬於整組：開啟自己看得到的那一筆
+    const id = [n.caseId, ...(n.caseIds ?? [])].find((x) => s.visibleCases.some((c) => c.id === x));
+    if (!id) return s.toast(NOT_MEMBER_MSG, "warn");
+    return s.go({ page: "case", id, tab: n.goto === "finance" ? "finance" : n.tab });
   }
 }
 
